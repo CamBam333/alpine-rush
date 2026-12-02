@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#13202d">
+  <title>STOMP — Freestyle Physics Playground</title>
+</head>
+<body>
+  <canvas id="game" aria-label="STOMP 3D skiing playground"></canvas>
+  <main class="overlay">
+    <header>
+      <div class="brand">STOMP<span>.</span></div>
+      <div class="location">FREESTYLE PLAYGROUND</div>
+      <div class="actions">
+        <button id="camera" title="Change camera (C)">Camera</button>
+        <button id="debug-toggle" aria-controls="debug" aria-pressed="false">Physics <kbd>F</kbd></button>
+        <button id="pause" aria-pressed="false" title="Pause (Escape)">Pause</button>
+      </div>
+    </header>
+
+    <section id="intro" class="intro">
+      <p class="eyebrow">FREESTYLE PHYSICS PLAYTEST</p>
+      <h1>STOMP<span>.</span></h1>
+      <p id="status">Loading the playground…</p>
+      <button id="start" class="primary" disabled>Drop in <span aria-hidden="true">→</span></button>
+    </section>
+
+    <section aria-label="Live run telemetry" class="telemetry">
+      <div><output id="speed" aria-live="off">00</output><small> KM/H</small></div>
+      <p id="phase">READY</p>
+      <p id="rate">1.00×</p>
+    </section>
+
+    <aside id="debug" class="debug panel" aria-label="Physics tuning" hidden>
+      <h2>Physics tuning</h2>
+      <dl>
+        <dt>FPS / timestep</dt><dd id="timing"></dd>
+        <dt>Bodies / joints</dt><dd id="bodies"></dd>
+        <dt>Centre of mass</dt><dd id="com"></dd>
+        <dt>Linear velocity</dt><dd id="linear"></dd>
+        <dt>Angular velocity</dt><dd id="angular"></dd>
+        <dt>Ski contacts L / R</dt><dd id="contacts"></dd>
+        <dt>Ski forces L / R</dt><dd id="forces"></dd>
+        <dt>Waist / hip torque</dt><dd id="motors"></dd>
+        <dt>Jump state</dt><dd id="jump-phase"></dd>
+        <dt>Air correction</dt><dd id="correction"></dd>
+      </dl>
+      <p class="legend"><b>Colliders</b><b>Joints</b><b>Contacts</b><b>COM</b><b>Forces</b></p>
+      <div class="input-visualizer" aria-label="Keyboard input monitor">
+        <kbd data-key="KeyW">W</kbd><kbd data-key="KeyA">A</kbd><kbd data-key="KeyS">S</kbd><kbd data-key="KeyD">D</kbd>
+        <kbd data-key="ArrowUp">↑</kbd><kbd data-key="ArrowDown">↓</kbd>
+        <kbd data-key="ArrowLeft">←</kbd><kbd data-key="ArrowRight">→</kbd><kbd data-key="Space">Space</kbd>
+      </div>
+      <button id="tuning-reset" type="button">Reset tuning to defaults</button>
+      <div id="settings"></div>
+    </aside>
+
+    <section id="paused" class="pause panel" hidden aria-labelledby="pause-title">
+      <h2 id="pause-title">Paused</h2>
+      <button id="resume" class="primary">Resume</button>
+    </section>
+    <footer>
+      <div class="spawns"><label for="spawn">RESET POINT</label><select id="spawn"></select><button id="reset" title="Hold R for 0.3 seconds, or click to reset">Reset <kbd>Hold R</kbd></button><progress id="reset-progress" aria-label="Reset hold progress" max="1" value="0" hidden></progress></div>
+      <div class="shortcuts"><span><kbd>WASD</kbd> Steer / butter</span><span><kbd>↑ ↓ ← →</kbd> Torso</span><span><kbd>Space</kbd> Hold / release to pop</span><span><kbd>T</kbd> Slow</span></div>
+    </footer>
+  </main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
