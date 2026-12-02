@@ -45,11 +45,11 @@ for (const [side, sign] of [['left', 1], ['right', -1]] as const) {
     rest: Triple, limits: Triple, strength: number, channel?: 'upper'|'lower') => {
     joints.push({ name: side + name, parent, child: side + child, a, b, rest, limits, strength, channel });
   };
-  link('Shoulder', 'torso', 'UpperArm', [.23*sign,.15,0], [0,.145,0], [-10,0,23*sign], [75,55,75], 20);
-  link('Elbow', side+'UpperArm', 'Forearm', [0,-.145,0], [0,.135,0], [-23,0,0], [105,14,14], 14);
+  link('Shoulder', 'torso', 'UpperArm', [.23*sign,.15,0], [0,.145,0], [-10,0,23*sign], [75,55,75], 32);
+  link('Elbow', side+'UpperArm', 'Forearm', [0,-.145,0], [0,.135,0], [-23,0,0], [105,14,14], 21);
   link('Wrist', side+'Forearm', 'Hand', [0,-.135,0], [0,.065,0], [0,0,0], [27,20,25], 5);
-  link('Hip', 'pelvis', 'Thigh', [.165*sign,-.097,0], [0,.22,0], [-23,0,0], [83,48,29], 165, 'lower');
-  link('Knee', side+'Thigh', 'Shin', [0,-.22,0], [0,.22,0], [47,0,0], [112,9,9], 170, 'lower');
-  link('Ankle', side+'Shin', 'Boot', [0,-.22,0], [0,.070,-.038], [-24,0,0], [70,46,30], 100, 'lower');
+  link('Hip', 'pelvis', 'Thigh', [.165*sign,-.097,0], [0,.22,0], [-23,0,0], [83,48,29], 205, 'lower');
+  link('Knee', side+'Thigh', 'Shin', [0,-.22,0], [0,.22,0], [47,0,0], [112,9,9], 230, 'lower');
+  link('Ankle', side+'Shin', 'Boot', [0,-.22,0], [0,.070,-.038], [-24,0,0], [70,40,27], 150, 'lower');
   link('Binding', side+'Boot', 'Ski', [0,-.093,0], [0,.035,.025], [0,0,0], [0,0,0], 0);
 }

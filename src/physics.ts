@@ -2,18 +2,19 @@ import { Quat, Vec3 } from 'playcanvas';
 import type Ammo from 'ammojs3';
 import type { Bullet } from './ammo';
 import { joints, parts, skiSections, type JointConfig, type Triple } from './rig';
+import { JumpDrive } from './jump';
+import { defaults } from './tuning';
 import { clamp, heightAt, makeTerrain, SPAWNS, TERRAIN } from './terrain';
 
 export const STEP = 1 / 120;
 const DEG = Math.PI / 180;
-const COLLISION_TERRAIN = 1, COLLISION_RIG = 2;
+const COLLISION_TERRAIN = 1, COLLISION_RIG = 2, COLLISION_SKIS = 4;
 const SKIS = ['leftSki','rightSki'];
+const analogKeys = ['pressure','steer','lean','twist'] as const;
+const wrap = (angle: number) => Math.atan2(Math.sin(angle),Math.cos(angle));
 
-export type Commands = { extend: number; steer: number; lean: number; twist: number };
-export const neutral: Commands = { extend: 0, steer: 0, lean: 0, twist: 0 };
-export const defaults = { stiffness: 1, damping: 1, friction: 1, grip: 1,
-  balance: .85, upper: 1, lower: 1, speed: 1 };
-export type Settings = typeof defaults;
+export type Commands = { pressure: number; steer: number; lean: number; twist: number; jump: boolean };
+export const neutral: Commands = { pressure: 0, steer: 0, lean: 0, twist: 0, jump: false };
 type Body = Ammo.btRigidBody;
 type Link = { config: JointConfig; constraint: Ammo.btGeneric6DofConstraint; target: Triple; torque: Vec3 };
 type Contact = { point: Vec3; normal: Vec3; impulse: number };
@@ -26,6 +27,7 @@ export class SkiSimulation {
   private readonly groundPointer: number;
   private readonly scratch: Ammo.btVector3;
   private readonly zero: Ammo.btVector3;
+  private readonly contactLever: Ammo.btVector3;
   private readonly lookup = new Map<number,string>();
   readonly bodies = new Map<string, Body>();
   readonly links: Link[] = [];
@@ -36,8 +38,9 @@ export class SkiSimulation {
   readonly commands = { ...neutral };
   ticks = 0;
   spawn = 0;
-  jumpTime = 0;
-  private waitingJump = false;
+  readonly jumpDrive = new JumpDrive();
+  readonly airCorrection = new Vec3();
+  private airBlend = 0;
   private groundedDamping = false;
   private readonly guide: Ammo.btGeneric6DofConstraint;
   private guideLive = false;
@@ -45,6 +48,7 @@ export class SkiSimulation {
   constructor(private ammo: Bullet) {
     this.scratch = new ammo.btVector3(0,0,0);
     this.zero = new ammo.btVector3(0,0,0);
+    this.contactLever = new ammo.btVector3(0,0,0);
     const config = new ammo.btDefaultCollisionConfiguration();
     this.dispatcher = new ammo.btCollisionDispatcher(config);
     this.world = new ammo.btDiscreteDynamicsWorld(this.dispatcher, new ammo.btDbvtBroadphase(),
@@ -67,7 +71,7 @@ export class SkiSimulation {
     const floatType = (ammo as Bullet & { PHY_FLOAT: Ammo.PHY_ScalarType }).PHY_FLOAT;
     const shape = new ammo.btHeightfieldTerrainShape(width,depth,heights,1,minY,maxY,1,floatType,false);
     shape.setLocalScaling(this.vec(step,1,step));
-    const ground = this.body(0,shape,COLLISION_TERRAIN,COLLISION_RIG,
+    const ground = this.body(0,shape,COLLISION_TERRAIN,COLLISION_RIG | COLLISION_SKIS,
       new Vec3((minX+maxX)/2,(minY+maxY)/2,(minZ+maxZ)/2));
     ground.setFriction(.62);
     this.groundPointer = ammo.getPointer(ground);
@@ -75,7 +79,8 @@ export class SkiSimulation {
     for (const [name, part] of Object.entries(parts)) {
       const collider = part.shape ? this.skiShape() : new ammo.btBoxShape(this.vec(...part.size.map(x=>x/2) as Triple));
       collider.setMargin(part.shape ? .006 : .008);
-      const body = this.body(part.mass,collider,COLLISION_RIG,COLLISION_TERRAIN);
+      const [group,mask] = this.collisionFilter(name);
+      const body = this.body(part.mass,collider,group,mask);
       body.setFriction(part.shape ? 0 : .34);
       body.setCcdMotionThreshold(.06);
       body.setCcdSweptSphereRadius(part.shape ? .022 : .039);
@@ -102,6 +107,12 @@ export class SkiSimulation {
     this.guide.setLinearUpperLimit(this.vec(-1,-1,-1));
     ammo.destroy(center);
     this.reset();
+  }
+
+  private collisionFilter(name: string): [number,number] {
+    // Ski hulls can hit the other ski and the snow. The rest of the rig hits the snow only.
+    return parts[name].shape ? [COLLISION_SKIS,COLLISION_SKIS | COLLISION_TERRAIN] :
+      [COLLISION_RIG,COLLISION_TERRAIN];
   }
 
   private skiShape() {
@@ -201,7 +212,7 @@ export class SkiSimulation {
       body.setLinearVelocity(this.zero);
       body.setAngularVelocity(this.zero);
       body.clearForces();
-      this.world.addRigidBody(body,COLLISION_RIG,COLLISION_TERRAIN);
+      this.world.addRigidBody(body,...this.collisionFilter(name));
       body.activate(true);
       this.ammo.destroy(transform);
       this.contacts[name] = [];
@@ -216,12 +227,15 @@ export class SkiSimulation {
     Object.assign(this.commands,neutral);
     this.ticks = 0;
     for (const torque of this.skiDrive) torque.set(0,0,0);
-    this.waitingJump = false;
-    this.jumpTime = 0;
+    this.jumpDrive.reset();
+    this.airCorrection.set(0,0,0);
+    this.airBlend = 0;
+    this.groundedDamping = false;
+    for (const body of this.bodies.values()) body.setDamping(0,0);
   }
   private constraintsLive = false;
 
-  jump() { this.waitingJump = true; }
+  cancelJump() { this.jumpDrive.cancel(this.grounded); }
 
   private push(name: string, force: Vec3) {
     this.get(name).applyForce(this.vec(force.x,force.y,force.z),this.zero);
@@ -235,14 +249,40 @@ export class SkiSimulation {
   private motor(link: Link) {
     const { config } = link;
     const [x,y,z] = config.rest;
-    const { extend, steer, lean, twist } = this.commands;
-    const active = this.jumpTime > 0 ? 1 : extend;
+    const { pressure, steer, lean, twist } = this.commands;
+    const pose = this.jumpDrive.legPose;
+    const tune = this.settings;
     const side = config.child.startsWith('left') ? 1 : -1;
+    const strength = config.channel === 'lower' ? tune.lower : tune.upper;
+    let muscle = 1;
     let target: Triple = [x,y,z];
-    if (config.name === 'waist') target = [x+lean*32,-twist*44,z];
-    if (config.name.endsWith('Hip')) target = [x+active*14,-steer*32,-steer*7+side*2];
-    if (config.name.endsWith('Knee')) target = [x-active*29,0,0];
-    if (config.name.endsWith('Ankle')) target = [x+active*15,-steer*8,steer*7];
+    let axisGains: Triple = [1,1,1];
+    if (config.name === 'waist') {
+      target = [x+lean*30*clamp(tune.torsoLean,.25,1.3),-twist*40*clamp(tune.torsoTwist,.25,1.3),z];
+      axisGains = [tune.torsoLean,tune.torsoTwist,1];
+    }
+    if (config.name.endsWith('Hip')) {
+      muscle = tune.hip;
+      target = [x+pose*13+pressure*9,-steer*28,-steer*6+side*2.3];
+    }
+    if (config.name.endsWith('Knee')) {
+      muscle = tune.knee;
+      target = [x-pose*30+pressure*2,0,0];
+    }
+    if (config.name.endsWith('Ankle')) {
+      muscle = tune.ankle;
+      target = [x+pose*14-pressure*10,-steer*9,steer*8];
+    }
+    const readyArms = Math.abs(twist)*.88+Math.abs(lean)*.12;
+    if (config.name.endsWith('Shoulder')) {
+      muscle = tune.shoulders;
+      const spread = 27*readyArms+5*this.jumpDrive.compression+9*this.jumpDrive.extension;
+      target = [x+lean*12+side*twist*20,-side*twist*10,z+side*spread*tune.armExtension];
+    }
+    if (config.name.endsWith('Elbow')) {
+      muscle = Math.sqrt(tune.shoulders);
+      target = [x-23*readyArms+twist*side*10,0,0];
+    }
     link.target = target;
     if (!config.strength) return;
 
@@ -253,17 +293,21 @@ export class SkiSimulation {
     const direction = new Vec3(error.x,error.y,error.z).mulScalar(error.w < 0 ? -2 : 2);
     const relativeRate = inverse.transformVector(this.angular(config.child).sub(this.angular(config.parent)));
     const invI = vector(this.get(config.child).getInvInertiaDiagLocal());
-    const tune = config.channel === 'upper' ? this.settings.upper : config.channel === 'lower' ? this.settings.lower : 1;
-    const spring = 2350*this.settings.stiffness*tune;
-    const damp = 35*this.settings.damping*Math.sqrt(tune);
-    const implicit = 1 + damp*STEP + spring*STEP*STEP;
-    const rateGain = damp + spring*STEP;
+    const active = 1+(tune.airControl-1)*this.airBlend;
+    const stiffness = 2350*tune.stiffness*strength*muscle*active;
+    const damping = tune.damping*(config.channel === 'lower' ? tune.legDamping : tune.upperDamping);
+    const landing = config.channel === 'lower' && this.jumpDrive.phase === 'landing recovery' ? tune.landingAssistance : 0;
+    const kd = 35*damping*Math.sqrt(strength) + 24*landing;
+    const pd = (error: number, rate: number, inertia: number, gain: number) => {
+      const kp = stiffness*gain;
+      return (error*kp-rate*(kd+kp*STEP))/(Math.max(inertia,.01)*(1+kd*STEP+kp*STEP*STEP));
+    };
     const torque = new Vec3(
-      (direction.x*spring-relativeRate.x*rateGain)/(Math.max(invI.x,.01)*implicit),
-      (direction.y*spring-relativeRate.y*rateGain)/(Math.max(invI.y,.01)*implicit),
-      (direction.z*spring-relativeRate.z*rateGain)/(Math.max(invI.z,.01)*implicit),
+      pd(direction.x,relativeRate.x,invI.x,axisGains[0]),
+      pd(direction.y,relativeRate.y,invI.y,axisGains[1]),
+      pd(direction.z,relativeRate.z,invI.z,axisGains[2]),
     );
-    const maxTorque = config.strength * Math.max(.15,tune);
+    const maxTorque = config.strength*Math.max(.15,strength*active*Math.sqrt(muscle));
     if (torque.lengthSq() > maxTorque**2) torque.normalize().mulScalar(maxTorque);
     child.transformVector(torque,link.torque);
     this.torque(config.child,link.torque);
@@ -271,12 +315,12 @@ export class SkiSimulation {
   }
 
   private supportLegs() {
-    const rest = .96 + this.commands.extend * .135;
+    const rest = .96 + this.jumpDrive.legPose*.17;
     const forward = this.rotation('pelvis').transformVector(Vec3.BACK);
     forward.y = 0;
     forward.normalize();
     const across = new Vec3().cross(Vec3.UP,forward);
-    const balance = this.grounded && this.jumpTime === 0 ? clamp(this.settings.balance,0,1) : 0;
+    const balance = this.grounded && this.jumpDrive.phase !== 'extending' ? clamp(this.settings.balance,0,1) : 0;
     for (const [side,sign] of [['left',1],['right',-1]] as const) {
       const boot = side+'Boot';
       const span = this.position().sub(this.position(boot));
@@ -284,19 +328,25 @@ export class SkiSimulation {
       if (length < .05) continue;
       const speed = this.velocity().sub(this.velocity(boot));
       const axis = span.clone().mulScalar(1/length);
-      const stiffness = this.settings.stiffness, damping = this.settings.damping;
+      const stiffness = this.settings.stiffness;
+      const damping = this.settings.damping*this.settings.legDamping;
       const axial = clamp((rest-length)*2150*stiffness-speed.dot(axis)*145*damping,-185,720);
       const force = axis.mulScalar(axial);
       if (balance) {
         // On snow, the balance assist also drives each boot towards the stance below its hip.
         // The two ends of each drive receive equal and opposite reaction forces.
-        const error = span.clone().addScaled(across,sign*.17).addScaled(forward,.065);
+        const error = span.clone().addScaled(across,sign*.185).addScaled(forward,.065-this.commands.pressure*.165);
         const stance = new Vec3(
           clamp(-error.x*1050*stiffness-speed.x*115*damping,-470,470),
           clamp((rest-span.y)*2900*stiffness-speed.y*137*damping,-155,890),
           clamp(-error.z*1050*stiffness-speed.z*115*damping,-470,470),
         );
         force.lerp(force,stance,balance);
+      }
+      const ski = side+'Ski';
+      if (this.contacts[ski].length) {
+        // Extend against each loaded boot. The resultant takeoff comes from Bullet's snow contact.
+        force.y += 2180*this.jumpDrive.extension;
       }
       this.push('pelvis',force);
       this.push(boot,force.mulScalar(-1));
@@ -315,12 +365,89 @@ export class SkiSimulation {
     forward.addScaled(normal,-forward.dot(normal)).normalize();
     const side = new Vec3().cross(normal,forward).normalize();
     const edge = Math.abs(rotation.transformVector(Vec3.RIGHT).dot(normal));
-    const v = this.velocity(name);
-    const load = clamp(contacts.reduce((sum,c)=>sum+c.impulse,0)/STEP,100,910);
+    const patch = new Vec3();
+    let impulse = 0;
+    for (const contact of contacts) {
+      const weight = Math.max(.02,contact.impulse);
+      patch.addScaled(contact.point,weight);
+      impulse += weight;
+    }
+    const lever = patch.mulScalar(1/impulse).sub(p).mulScalar(.29);
+    const v = this.velocity(name).add(new Vec3().cross(this.angular(name),lever));
+    const load = clamp(impulse/STEP,42,1050);
     const glide = v.dot(forward), slip = v.dot(side);
-    const fwd = Math.min(Math.abs(glide)*12,load*.026*this.settings.friction);
-    const cross = Math.min(Math.abs(slip)*115,load*(.32+edge*.95)*this.settings.grip);
-    this.push(name,forward.mulScalar(-Math.sign(glide)*fwd).addScaled(side,-Math.sign(slip)*cross));
+    const fwd = -.027*load*this.settings.friction*Math.tanh(glide*4);
+    const sliding = 1-.22*Math.min(Math.abs(slip)/5,1);
+    const grip = load*(.34+Math.pow(edge,.8)*.81)*this.settings.grip*sliding;
+    const cross = grip > 0 ? -grip*Math.tanh(slip*135/grip) : 0;
+    const force = forward.mulScalar(fwd).addScaled(side,cross);
+    this.contactLever.setValue(lever.x,lever.y,lever.z);
+    this.get(name).applyForce(this.vec(force.x,force.y,force.z),this.contactLever);
+    this.forces.get(name)!.add(force);
+  }
+
+  private driveSkis() {
+    const pelvis = this.rotation('pelvis');
+    const up = pelvis.transformVector(Vec3.UP);
+    const inverse = pelvis.clone().invert();
+    const guides = SKIS.map(name=>inverse.transformVector(this.rotation(name).transformVector(Vec3.BACK)));
+    const headings = guides.map(axis=>Math.atan2(axis.x,axis.z));
+    const divergence = wrap(headings[1]-headings[0]);
+    const rate = this.angular();
+    const rates = SKIS.map(name=>this.angular(name).dot(up));
+    const steer = this.commands.steer;
+    const speed = this.velocity().length();
+    const softer = 1/(1+.038*speed);
+    const control = this.settings.steering*this.settings.lower*(1+(this.settings.airControl-1)*this.airBlend);
+    const target = -.68*steer*softer*Math.sqrt(this.settings.steering);
+    const parallel = this.grounded ? clamp((divergence*78+(rates[1]-rates[0])*5.5*this.settings.steeringDamping)*this.settings.alignment,-38,38) : 0;
+    const tracking = this.grounded ? .10+.90*Math.abs(steer) : Math.abs(steer);
+    let reaction = 0;
+    for (const [index,name] of SKIS.entries()) {
+      const error = wrap(target-headings[index]);
+      const drive = clamp((error*123*softer-(rates[index]-rate.dot(up))*10*this.settings.steeringDamping)*tracking*control,-76,76);
+      this.skiDrive[index].copy(up).mulScalar(drive+(index===0 ? parallel : -parallel));
+      this.torque(name,this.skiDrive[index]);
+      reaction -= drive;
+    }
+    this.torque('pelvis',up.clone().mulScalar(reaction));
+
+    if (this.grounded && this.settings.alignment > 0) {
+      const across = pelvis.transformVector(Vec3.RIGHT);
+      across.y = 0;
+      across.normalize();
+      const delta = this.position('leftSki').sub(this.position('rightSki'));
+      const separation = delta.dot(across);
+      const closing = this.velocity('leftSki').sub(this.velocity('rightSki')).dot(across);
+      const force = clamp((.265-separation)*790-Math.min(closing,0)*41,0,175)*this.settings.alignment;
+      if (separation < .265) {
+        this.push('leftSki',across.mulScalar(force));
+        this.push('rightSki',across.mulScalar(-1));
+      }
+    }
+  }
+
+  private stabilizeAir() {
+    const enabled = this.settings.airAssistance;
+    this.airCorrection.set(0,0,0);
+    if (this.grounded || enabled === 0 || this.settings.angularDamping === 0) return;
+    // Damp relative wobble only. Equal and opposite reactions conserve whole-rig rotation.
+    const q = this.rotation('pelvis');
+    const relative = q.clone().invert().transformVector(this.angular('torso').sub(this.angular()));
+    const excess = (x: number) => Math.sign(x)*Math.max(0,Math.abs(x)-1.10);
+    const { lean, twist, steer } = this.commands;
+    relative.set(excess(relative.x)*(1-.91*Math.abs(lean)),
+      excess(relative.y)*(1-.91*Math.abs(twist)),excess(relative.z)*(1-.80*Math.abs(steer)));
+    const comingDown = this.velocity().y < -.4;
+    const ski = this.position('leftSki');
+    const close = comingDown ? clamp(1-(ski.y-heightAt(ski.x,ski.z))/.64,0,1) : 0;
+    const blend = enabled*this.airBlend;
+    relative.mulScalar(-8.5*blend*this.settings.angularDamping*(1+close*this.settings.landingAssistance*.5));
+    const limit = this.settings.correctionTorque*blend;
+    if (relative.lengthSq() > limit*limit) relative.normalize().mulScalar(limit);
+    q.transformVector(relative,this.airCorrection);
+    this.torque('torso',this.airCorrection);
+    this.torque('pelvis',this.airCorrection.clone().mulScalar(-1));
   }
 
   private updateBalanceGuide() {
@@ -328,7 +455,7 @@ export class SkiSimulation {
     // All translations and yaw remain free, and the guide is absent in flight.
     const ratio = clamp(this.settings.balance,0,1.5);
     const up = this.rotation('pelvis').transformVector(Vec3.UP);
-    const enabled = ratio > .05 && up.y > .56 && this.grounded && this.jumpTime === 0;
+    const enabled = ratio > .05 && up.y > .56 && this.grounded && this.jumpDrive.phase !== 'extending';
     if (enabled) {
       const support = clamp(ratio,0,1);
       const pitch = (72-49*support)*DEG;
@@ -341,23 +468,15 @@ export class SkiSimulation {
   }
 
   step(command: Commands) {
-    const amount = 1-Math.exp(-STEP*12);
-    for (const key of Object.keys(neutral) as (keyof Commands)[]) {
-      this.commands[key] += (command[key]-this.commands[key])*amount;
+    for (const key of analogKeys) {
+      const rate = key === 'steer' ? 12*this.settings.steering : 12;
+      this.commands[key] += (command[key]-this.commands[key])*(1-Math.exp(-STEP*rate));
     }
+    this.commands.jump = command.jump;
+    const stanceHeight = this.position().y-(this.position('leftBoot').y+this.position('rightBoot').y)*.5;
+    this.jumpDrive.update(command.jump,this.grounded,stanceHeight,this.settings,STEP);
+    this.airBlend += (Number(!this.grounded)-this.airBlend)*(1-Math.exp(-STEP*13));
     for (const force of this.forces.values()) force.set(0,0,0);
-    if (this.waitingJump && this.grounded && this.jumpTime === 0) {
-      const reaction = new Vec3();
-      for (const ski of SKIS) {
-        for (const contact of this.contacts[ski]) reaction.add(contact.normal);
-      }
-      // A grounded push-off applies one contact impulse. Airborne controls are internal motors only.
-      reaction.normalize().mulScalar(264);
-      this.get('pelvis').applyCentralImpulse(this.vec(reaction.x,reaction.y,reaction.z));
-      this.forces.get('pelvis')!.addScaled(reaction,1/STEP);
-      this.jumpTime = .14;
-    }
-    this.waitingJump = false;
     this.updateBalanceGuide();
     if (this.groundedDamping !== this.grounded) {
       this.groundedDamping = this.grounded;
@@ -367,19 +486,8 @@ export class SkiSimulation {
     }
     for (const link of this.links) this.motor(link);
     this.supportLegs();
-    const pelvis = this.rotation('pelvis');
-    const yawAxis = pelvis.transformVector(Vec3.UP);
-    const inverse = pelvis.clone().invert();
-    for (const [index,name] of SKIS.entries()) {
-      const forward = inverse.transformVector(this.rotation(name).transformVector(Vec3.BACK));
-      const error = -.62*this.commands.steer - Math.atan2(forward.x,forward.z);
-      const rate = this.angular(name).sub(this.angular()).dot(yawAxis);
-      const power = Math.abs(this.commands.steer)*this.settings.lower;
-      const torque = clamp((error*118-rate*10)*power,-82,82);
-      this.skiDrive[index].copy(yawAxis).mulScalar(torque);
-      this.torque(name,this.skiDrive[index]);
-      this.torque('pelvis',yawAxis.clone().mulScalar(-torque));
-    }
+    this.driveSkis();
+    this.stabilizeAir();
 
     if (this.grounded) {
       const up = this.rotation('pelvis').transformVector(Vec3.UP)
@@ -395,7 +503,6 @@ export class SkiSimulation {
       this.torque('pelvis',correction.clone().mulScalar(.31));
       this.torque('torso',correction.mulScalar(.69));
     }
-    this.jumpTime = Math.max(0,this.jumpTime-STEP);
     for (const ski of SKIS) this.grip(ski);
     if (this.grounded) {
       const drag = this.velocity();

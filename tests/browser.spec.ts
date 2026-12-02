@@ -2,9 +2,10 @@ import { expect, test, type Page } from '@playwright/test';
 
 type Snapshot = {
   state: string; ticks: number; count: number; slow: boolean; sideCamera: boolean; debugOn:boolean;
-  commands: { steer:number; extend:number; lean:number; twist:number };
+  commands: { steer:number; pressure:number; lean:number; twist:number; jump:boolean };
   position: number[]; skiYaw:number; waist: number[]; leftHip: number[]; renderers: number;
-  bodies: number; joints: number; settings: { balance:number };
+  bodies: number; joints: number; settings: { balance:number; airAssistance:number };
+  grounded:boolean; jumpPhase:string; compression:number; extension:number; correction:number;
 };
 declare global {
   interface Window { stompDiagnostics: { read():Snapshot; verifyModel(url:string):Promise<number> }; }
@@ -35,12 +36,14 @@ test('loads all playground and rig models, displays the scene, and supports inde
 
   await page.getByRole('button',{name:'Drop in'}).click();
   await page.keyboard.down('KeyD');
+  await page.keyboard.down('KeyW');
   await page.keyboard.down('ArrowLeft');
   await expect.poll(async ()=>{
     const s = await read(page);
-    return s.commands.steer===1 && s.commands.twist===-1 && s.waist[1]>8 && s.skiYaw< -7;
+    return s.commands.steer===1 && s.commands.pressure===1 && s.commands.twist===-1 && s.waist[1]>8 && s.skiYaw< -7;
   },{timeout:25000}).toBe(true);
   await page.keyboard.up('KeyD');
+  await page.keyboard.up('KeyW');
   await page.keyboard.up('ArrowLeft');
 
   await page.keyboard.press('KeyF');
@@ -48,7 +51,7 @@ test('loads all playground and rig models, displays the scene, and supports inde
   await expect(page.locator('#bodies')).toHaveText('17 dynamic / 16 joints');
   await expect(page.locator('#timing')).toContainText('8.33 ms');
   await page.screenshot({path:info.outputPath('physics.png')});
-  await page.getByLabel('Balance assistance').fill('0.35');
+  await page.getByLabel('Ground balance assistance').fill('0.35');
   expect((await read(page)).settings.balance).toBe(.35);
   await page.keyboard.press('KeyT');
   await expect(page.locator('#rate')).toHaveText('0.35×');
@@ -82,4 +85,43 @@ test('accepts glTF with an external buffer through the model loader', async ({pa
   await page.goto('/?diagnostics',{waitUntil:'domcontentloaded'});
   await expect(page.getByRole('button',{name:'Drop in'})).toBeEnabled();
   expect(await page.evaluate(()=>window.stompDiagnostics.verifyModel('/fixture.gltf'))).toBe(1);
+});
+
+
+test('held Space charges, release pops, reset clears input and tuning persists', async ({page},info)=>{
+  await page.goto('/?diagnostics',{waitUntil:'domcontentloaded'});
+  await page.getByRole('button',{name:'Drop in'}).click();
+  await page.keyboard.press('KeyF');
+  await expect.poll(async()=>(await read(page)).grounded).toBe(true);
+  await page.keyboard.down('Space');
+  await expect(page.locator('[data-key=Space]')).toHaveClass(/pressed/);
+  await expect.poll(async()=>(await read(page)).jumpPhase).toBe('compressed');
+  expect((await read(page)).extension).toBe(0);
+  await page.screenshot({path:info.outputPath('compression.png')});
+  await page.keyboard.up('Space');
+  await expect.poll(async()=>(await read(page)).jumpPhase,{intervals:[35,50],timeout:7000})
+    .toMatch(/extending|airborne|landing recovery/);
+  await expect(page.locator('[data-key=Space]')).not.toHaveClass(/pressed/);
+
+  await page.keyboard.press('KeyR');
+  await expect.poll(async()=>(await read(page)).grounded).toBe(true);
+  await page.keyboard.down('Space');
+  await expect.poll(async()=>(await read(page)).compression).toBeGreaterThan(.25);
+  await page.keyboard.press('KeyR');
+  await page.keyboard.up('Space');
+  expect((await read(page)).commands.jump).toBe(false);
+  expect((await read(page)).compression).toBe(0);
+
+  const air = page.getByLabel('Air stability assistance');
+  await air.fill('0.60');
+  expect((await read(page)).settings.airAssistance).toBe(.6);
+  await page.reload({waitUntil:'domcontentloaded'});
+  await expect(page.getByRole('button',{name:'Drop in'})).toBeEnabled();
+  expect((await read(page)).settings.airAssistance).toBe(.6);
+  await page.keyboard.press('KeyF');
+  await page.getByRole('button',{name:'Reset tuning to defaults'}).click();
+  expect((await read(page)).settings.airAssistance).toBe(.25);
+  await page.reload({waitUntil:'domcontentloaded'});
+  await expect(page.getByRole('button',{name:'Drop in'})).toBeEnabled();
+  expect((await read(page)).settings.airAssistance).toBe(.25);
 });

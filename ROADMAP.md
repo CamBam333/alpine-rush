@@ -4,6 +4,10 @@
 
 Separate torso and ski controls, articulated rider, two physical skis, a compact four-jump slope, selectable resets and live simulation tuning.
 
+## V3 · Control and physics refinement
+
+Fore–aft pressure, speed-sensitive ski steering, hold-and-release pop, active shoulder and elbow targets, and optional air and landing tuning.
+
 ## Next physics passes
 
 - Tune posture through real playtests, including rough landings and low-assistance descent.

@@ -43,8 +43,16 @@
         <dt>Ski contacts L / R</dt><dd id="contacts"></dd>
         <dt>Ski forces L / R</dt><dd id="forces"></dd>
         <dt>Waist / hip torque</dt><dd id="motors"></dd>
+        <dt>Jump state</dt><dd id="jump-phase"></dd>
+        <dt>Air correction</dt><dd id="correction"></dd>
       </dl>
       <p class="legend"><b>Colliders</b><b>Joints</b><b>Contacts</b><b>COM</b><b>Forces</b></p>
+      <div class="input-visualizer" aria-label="Keyboard input monitor">
+        <kbd data-key="KeyW">W</kbd><kbd data-key="KeyA">A</kbd><kbd data-key="KeyS">S</kbd><kbd data-key="KeyD">D</kbd>
+        <kbd data-key="ArrowUp">↑</kbd><kbd data-key="ArrowDown">↓</kbd>
+        <kbd data-key="ArrowLeft">←</kbd><kbd data-key="ArrowRight">→</kbd><kbd data-key="Space">Space</kbd>
+      </div>
+      <button id="tuning-reset" type="button">Reset tuning to defaults</button>
       <div id="settings"></div>
     </aside>
 
@@ -54,7 +62,7 @@
     </section>
     <footer>
       <div class="spawns"><label for="spawn">RESET POINT</label><select id="spawn"></select><button id="reset">Reset <kbd>R</kbd></button></div>
-      <div class="shortcuts"><span><kbd>WASD</kbd> Skis / legs</span><span><kbd>↑ ↓ ← →</kbd> Torso</span><span><kbd>Space</kbd> Pop</span><span><kbd>T</kbd> Slow</span></div>
+      <div class="shortcuts"><span><kbd>WASD</kbd> Skis / pressure</span><span><kbd>↑ ↓ ← →</kbd> Torso</span><span><kbd>Space</kbd> Hold / release to pop</span><span><kbd>T</kbd> Slow</span></div>
     </footer>
   </main>
   <script type="module" src="/src/main.ts"></script>

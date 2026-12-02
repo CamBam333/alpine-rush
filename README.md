@@ -9,23 +9,31 @@ Open the deployed website or a provided browser build, then select **Drop in**. 
 | Action | Keyboard | Standard gamepad |
 | --- | --- | --- |
 | Steer skis | A / D | Left stick horizontal |
-| Extend / compress legs | W / S | Left stick vertical |
+| Shift ski pressure forward / back | W / S | Left stick vertical |
 | Lean torso | Up / Down | Right stick vertical |
 | Twist torso | Left / Right | Right stick horizontal |
-| Grounded pop | Space | A / Cross |
+| Compress on hold, pop on release | Space | A / Cross |
 | Reset at selected point | R | Y / Triangle |
 | Toggle slow motion | T | |
 | Tune and inspect physics | F | X / Square |
 | Cycle chase and side camera | C | |
 | Pause / resume | Escape | B / Circle |
 
-Try **D + Left Arrow** or **A + Right Arrow** to oppose ski yaw and torso twist. Drag on the scene to orbit. Use the reset-point selector to practice nearer a jump. The debug panel includes joint strength, damping, glide, edge grip, balance and time controls.
+Try **D + Left Arrow** to steer the skis right while twisting the torso left, or **W + D** to steer while shifting pressure forward. Drag the scene to orbit the camera. Use the reset-point selector to practice near a jump.
+
+Hold **Space** on snow to crouch. Release it to extend against the snow. A deeper physical crouch gives the leg muscles more push. Timing the release at a jump lip lets you carry speed into the air. Arrow keys and WASD still work in flight.
+
+Press **F** for the input monitor and tuning panel. Lower body, upper body, jump, air and landing settings are saved in this browser. **Reset tuning to defaults** restores the playtest settings. The normal **R** reset clears the physical rig and held inputs while keeping your tuning.
 
 ## Physics model
 
-The 120 Hz Bullet world owns 17 dynamic bodies and 16 limited constraints. The pelvis, torso, head, limbs, boots and skis have separate masses and inertia. Joint motors apply equal and opposite torques. Damped leg actuators share support between the boots and pelvis. The ski drive works between the pelvis and each ski, and the waist drive uses a separate torso target. The skis apply contact-dependent longitudinal and lateral forces with greater grip on edge. A grounded pop impulse represents pushing off the snow. Gravity and internal motors govern flight, with no predefined trick or landing motions.
+The 120 Hz Bullet world owns 17 dynamic bodies and 16 articulated joints. STOMP V3 keeps the same terrain, camera and GLBs. It uses separate hip, knee and ankle motor strengths, a damped neutral stance, and softer steering at speed. The ski hulls collide with snow and each other. The remaining limb colliders interact with terrain, with internal body collisions filtered to protect the connected rig.
 
-Balance assistance combines a ground-only pitch and roll limit, a stabilizing torque and stance forces between the boots and pelvis. An unassisted rider can fall. Arm control uses passive motor targets, and body-to-body collisions within the rig are disabled during this playtest. Box-shaped limb colliders, rigid skis and the grounded pop are deliberate approximations. Pose interpolation and camera control live in `src/main.ts`. Model selection and pivots are separate from the physics. See [ASSETS.md](ASSETS.md).
+Grip follows the ski's heading and local velocity at the contact patch. Sideways resistance depends on load, edge angle and slip. Steering changes ski orientation through bounded torques, leaving Bullet to resolve the curved path. Shoulder and elbow motors spread and lead the physical arms as torso input builds. The arm meshes follow their rigid bodies.
+
+The jump controller moves through neutral, compressing, compressed, extending, airborne and landing recovery. The release curve drives equal and opposite forces through the pelvis and supported boots. The ground collision supplies takeoff. Airborne control uses the same joint motors and can tuck the legs with Space.
+
+Air stability defaults to 25%. It damps excessive relative spin between torso and pelvis with equal and opposite torques and backs off along axes being actively controlled. Set air stability to 0% to remove this correction. Landing assistance adds a small bend and extra leg damping on physical contact. Ground balance is separate from air stability and landing recovery. Falls are still possible. Ski flex and full limb self-collision remain approximations for later work. See [ASSETS.md](ASSETS.md) for the existing model system.
 
 ## Cloud development
 

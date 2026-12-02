@@ -5,8 +5,9 @@ import {
 import { loadBullet } from './ammo';
 import { loadModel, loadPlayground } from './assets';
 import { drawDebug } from './debug';
-import { Input } from './input';
-import { STEP, SkiSimulation, type Settings } from './physics';
+import { driveKeys, Input } from './input';
+import { neutral, STEP, SkiSimulation } from './physics';
+import { defaults, tuningGroups, type Settings } from './tuning';
 import { addJumpMarkers, lightPlayground } from './scenery';
 import { SPAWNS, TERRAIN, clamp, heightAt } from './terrain';
 import './style.css';
@@ -22,34 +23,59 @@ const spawn = element<HTMLSelectElement>('spawn');
 const debugToggle = element('debug-toggle');
 const pauseToggle = element('pause');
 
-const knobs: [keyof Settings,string,number,number][] = [
-  ['stiffness','Joint stiffness',.35,1.65], ['damping','Joint damping',.45,1.45],
-  ['friction','Snow friction',0,2], ['grip','Edge grip',0,2], ['balance','Balance assistance',0,1.5],
-  ['upper','Upper-body strength',.15,1.65], ['lower','Lower-body strength',.15,1.65],
-  ['speed','Simulation speed',.1,1.5],
-];
+const STORAGE_KEY = 'stomp-tuning-v3';
 
-function configureSettings(sim: SkiSimulation) {
-  for (const [key,name,min,max] of knobs) {
-    const row = document.createElement('label');
-    row.className = 'setting';
-    const title = document.createElement('span');
-    title.textContent = name;
-    const range = document.createElement('input');
-    range.type = 'range';
-    range.min = String(min);
-    range.max = String(max);
-    range.step = '.05';
-    range.value = String(sim.settings[key]);
-    const value = document.createElement('output');
-    value.value = Number(range.value).toFixed(2);
-    range.addEventListener('input',()=>{
-      sim.settings[key] = Number(range.value);
-      value.value = sim.settings[key].toFixed(2);
-    });
-    row.append(title,range,value);
-    element('settings').append(row);
+function configureSettings(settings: Settings) {
+  const panel = element('settings');
+  let saved: Partial<Settings> = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') ?? {};
+  } catch { /* Keep defaults when storage is unavailable. */ }
+  const persist = () => {
+    try { localStorage.setItem(STORAGE_KEY,JSON.stringify(settings)); }
+    catch { /* Tuning still works for this play session. */ }
+  };
+  const resetRows: (()=>void)[] = [];
+  for (const [name,rows] of tuningGroups) {
+    const group = document.createElement('fieldset');
+    const legend = document.createElement('legend');
+    legend.textContent = name;
+    group.append(legend);
+    for (const [key,label,min,max,step = .05] of rows) {
+      const row = document.createElement('label');
+      row.className = 'setting';
+      const title = document.createElement('span');
+      title.textContent = label;
+      const range = document.createElement('input');
+      range.type = 'range';
+      range.min = String(min);
+      range.max = String(max);
+      range.step = String(step);
+      const choice = saved[key];
+      if (typeof choice === 'number' && Number.isFinite(choice)) settings[key] = clamp(choice,min,max);
+      const value = document.createElement('output');
+      const display = () => {
+        range.value = String(settings[key]);
+        value.value = key === 'airAssistance' || key === 'landingAssistance'
+          ? Math.round(settings[key]*100)+'%' : settings[key].toFixed(step === 1 ? 0 : 2);
+      };
+      display();
+      resetRows.push(display);
+      range.addEventListener('input',()=>{
+        settings[key] = Number(range.value);
+        display();
+      });
+      range.addEventListener('change',persist);
+      row.append(title,range,value);
+      group.append(row);
+    }
+    panel.append(group);
   }
+  element('tuning-reset').addEventListener('click',()=>{
+    Object.assign(settings,defaults);
+    for (const refresh of resetRows) refresh();
+    persist();
+  });
 }
 
 type Pose = { position: Vec3; rotation: Quat };
@@ -113,6 +139,8 @@ async function game() {
 
   for (const [i,point] of SPAWNS.entries()) spawn.add(new Option(point.name,String(i)));
   function reset() {
+    input.clear();
+    commands = { ...neutral };
     sim.reset(Number(spawn.value));
     snapshot(previous);
     snapshot(current);
@@ -127,6 +155,7 @@ async function game() {
   function setPause() {
     if (state === 'ready' || state === 'outside') return;
     state = state === 'paused' ? 'riding' : 'paused';
+    if (state === 'paused') input.clear();
     pause.hidden = state !== 'paused';
     element('pause-title').textContent = 'Paused';
     element('resume').textContent = 'Resume';
@@ -139,11 +168,11 @@ async function game() {
     hud = 1;
   }
   function changeCamera() { sideCamera = !sideCamera; }
-  function jump() {
-    if (state === 'ready') reset();
-    else if (state === 'riding') sim.jump();
-  }
-  const input = new Input({jump,reset,slow:()=>{slow=!slow;},debug:showDebug,camera:changeCamera,pause:setPause});
+  const input = new Input({
+    cancelJump:()=>sim.cancelJump(), reset, slow:()=>{slow=!slow;},
+    debug:showDebug, camera:changeCamera, pause:setPause,
+  });
+  const displayedKeys = driveKeys.map(key=>[key,document.querySelector<HTMLElement>(`[data-key="${key}"]`)!] as const);
 
   start.addEventListener('click',reset);
   element('reset').addEventListener('click',reset);
@@ -162,7 +191,7 @@ async function game() {
     orbit -= event.movementX*.006;
     elevation = clamp(elevation+event.movementY*.004,.13,1.05);
   });
-  configureSettings(sim);
+  configureSettings(sim.settings);
 
   const xyz = (v:Vec3) => [v.x,v.y,v.z].map(n=>n.toFixed(1)).join(' / ');
   const round = (value:number)=>value.toFixed(0);
@@ -170,8 +199,11 @@ async function game() {
   function drawTelemetry() {
     element('speed').textContent = round(sim.velocity().length()*3.6).padStart(2,'0');
     element('rate').textContent = (sim.settings.speed*(slow ? .35 : 1)).toFixed(2)+'×';
-    element('phase').textContent = state === 'riding' ? sim.grounded ? 'ON SNOW' : 'AIRBORNE' : state.toUpperCase();
+    const phase = sim.jumpDrive.phase === 'neutral' ? (sim.grounded ? 'ON SNOW' : 'AIRBORNE') : sim.jumpDrive.phase.toUpperCase();
+    element('phase').textContent = state === 'riding' ? phase : state.toUpperCase();
     if (!debugOn) return;
+    element('jump-phase').textContent = sim.jumpDrive.phase;
+    element('correction').textContent = sim.airCorrection.length().toFixed(2)+' Nm';
     element('timing').textContent = round(fps)+' FPS / '+(STEP*1000).toFixed(2)+' ms';
     element('bodies').textContent = sim.bodies.size+' dynamic / '+sim.links.length+' joints';
     element('com').textContent = xyz(sim.centerOfMass())+' m';
@@ -184,6 +216,13 @@ async function game() {
 
   app.on('update',(dt:number)=>{
     commands = input.sample();
+    if (state === 'ready' && commands.jump) {
+      reset();
+      commands = { ...neutral };
+    }
+    if (debugOn) {
+      for (const [key,node] of displayedKeys) node.classList.toggle('pressed',input.pressed(key));
+    }
     const now = performance.now();
     fps += (1000/Math.max(now-frameTime,1)-fps)*.09;
     frameTime = now;
@@ -198,6 +237,7 @@ async function game() {
       if (!Number.isFinite(position.y) || position.y < heightAt(position.x,position.z)-6 ||
           Math.abs(position.x) >= TERRAIN.maxX-1 || position.z > TERRAIN.maxZ-2 || position.z < TERRAIN.minZ+2) {
         state = 'outside';
+        input.clear();
         element('pause-title').textContent = 'End of playground';
         element('resume').textContent = 'Reset';
         pause.hidden = false;
@@ -219,6 +259,9 @@ async function game() {
         state, ticks:sim.ticks, count, slow, sideCamera, debugOn, commands,
         position:arr(sim.position()), velocity:arr(sim.velocity()),
         waist:arr(angles('waist')), leftHip:arr(angles('leftHip')),
+        shoulder:arr(angles('leftShoulder')), elbow:arr(angles('leftElbow')),
+        jumpPhase:sim.jumpDrive.phase, compression:sim.jumpDrive.compression,
+        extension:sim.jumpDrive.extension, correction:sim.airCorrection.length(), fps,
         skiYaw:sim.rotation('pelvis').invert().mul(sim.rotation('leftSki')).getEulerAngles().y,
         grounded:sim.grounded, contacts:[sim.contacts.leftSki.length,sim.contacts.rightSki.length],
         bodies:sim.bodies.size, joints:sim.links.length, renderers:components(), settings:{...sim.settings},
@@ -234,7 +277,7 @@ async function game() {
   snapshot(previous);
   snapshot(current);
   placeScene(1,1);
-  status.textContent = 'Four jumps. Independent ski and torso controls.';
+  status.textContent = 'Control the skis with WASD and the torso with arrows. Hold and release Space to pop.';
   start.disabled = false;
   app.start();
 }
