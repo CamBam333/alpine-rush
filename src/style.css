@@ -103,3 +103,5 @@ h2 { margin: 0 0 8px; font-size: 1rem; }
 @media (max-height: 590px) {
   .debug { top: 73px; right: clamp(104px, 14vw, 170px); max-width: calc(100vw - 115px); max-height: calc(100dvh - 149px); }
 }
+
+#reset-progress { width: 42px; height: 8px; accent-color: var(--accent); }

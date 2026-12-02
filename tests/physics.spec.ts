@@ -1,19 +1,21 @@
 import { expect, test } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { Vec3 } from 'playcanvas';
+import { Quat, Vec3 } from 'playcanvas';
 import type { Bullet } from '../src/ammo';
-import { SkiSimulation, neutral, STEP, type Commands } from '../src/physics';
+import { SkiSimulation, neutral, STEP, vector, type Commands } from '../src/physics';
 import { SPAWNS, heightAt } from '../src/terrain';
 
 const require = createRequire(import.meta.url);
 let sim: SkiSimulation;
+let ammo: Bullet;
 const run = (steps: number, input: Partial<Commands> = {}) => {
   for (let i=0;i<steps;i++) sim.step({ ...neutral,...input });
 };
 test.beforeAll(async () => {
   const load = require('ammojs3/dist/ammo.wasm.js') as (arg: { wasmBinary: Buffer })=>Promise<Bullet>;
-  sim = new SkiSimulation(await load({ wasmBinary:readFileSync(require.resolve('ammojs3/dist/ammo.wasm.wasm')) }));
+  ammo = await load({ wasmBinary:readFileSync(require.resolve('ammojs3/dist/ammo.wasm.wasm')) });
+  sim = new SkiSimulation(ammo);
 });
 test.beforeEach(() => sim.reset(0));
 
@@ -125,19 +127,25 @@ test('the rig can fall when balance assistance is disabled', () => {
 
 
 test('left and right steering bend the velocity gradually and release preserves momentum', () => {
+  run(155);
+  const neutralOrigin = sim.position();
+  run(240);
+  const neutralDrift = sim.position().x-neutralOrigin.x;
   for (const side of [-1,1]) {
     sim.reset(0);
     run(155);
     const initial = sim.position();
     let previous = sim.velocity().normalize(), largestBend = 0;
     for (let i=0;i<240;i++) {
-      sim.step({...neutral,steer:side*.65,pressure:side*.25});
+      sim.step({...neutral,steer:side*.65});
       const direction = sim.velocity().normalize();
       largestBend = Math.max(largestBend,Math.acos(Math.max(-1,Math.min(1,previous.dot(direction)))));
       previous = direction;
     }
     const moving = sim.velocity();
-    expect((sim.position().x-initial.x)*side).toBeLessThan(-.6);
+    const lateral = sim.position().x-initial.x;
+    expect(lateral*side).toBeLessThan(-.35);
+    expect((lateral-neutralDrift)*side).toBeLessThan(-.75);
     expect(sim.position().z-initial.z).toBeGreaterThan(4);
     expect(largestBend).toBeLessThan(.32);
     run(12);
@@ -211,4 +219,123 @@ test('reset during a held charge clears joint commands, contacts and assistance'
   expect(sim.links.every(link=>link.torque.length()===0)).toBe(true);
   run(100);
   expect(sim.jumpDrive.phase).toBe('neutral');
+});
+
+// Seed an airborne impact as a test fixture, then let Bullet resolve the contact.
+function startLanding(yaw: number, roll: number, speed: number) {
+  sim.reset(0);
+  const turn = new Quat().setFromAxisAngle(new Vec3(0,1,.215).normalize(),yaw);
+  turn.mul(new Quat().setFromEulerAngles(roll,0,0));
+  const pivot = sim.position(), offset = new ammo.btVector3(0,0,0);
+  const velocity = new ammo.btVector3(0,-1,speed);
+  const q = new ammo.btQuaternion();
+  const t = new ammo.btTransform();
+  for (const [name,body] of sim.bodies) {
+    const p = turn.transformVector(sim.position(name).sub(pivot)).add(pivot);
+    offset.setValue(p.x,p.y+.77,p.z);
+    const rot = turn.clone().mul(sim.rotation(name));
+    q.setValue(rot.x,rot.y,rot.z,rot.w);
+    t.setIdentity(); t.setOrigin(offset); t.setRotation(q);
+    body.setCenterOfMassTransform(t);
+    body.getMotionState().setWorldTransform(t);
+    body.setLinearVelocity(velocity);
+    sim.world.updateSingleAabb(body);
+  }
+  [offset,velocity,q,t].forEach(value=>ammo.destroy(value));
+}
+
+test('forward and switch landings keep the actual travel direction', () => {
+  for (const yaw of [0,180]) {
+    startLanding(yaw,0,5);
+    const desired = yaw===0 ? 'forward' : 'switch';
+    const sign = yaw===0 ? 1 : -1;
+    let riding = 0;
+    for (let i=0;i<330;i++) {
+      sim.step(neutral);
+      if (sim.stance === desired) riding++;
+      if (i>100) {
+        expect(sim.rotation('leftSki').transformVector(Vec3.BACK).z*sign).toBeGreaterThan(.47);
+        expect(sim.velocity().z).toBeGreaterThan(2.4);
+      }
+    }
+    expect(riding).toBeGreaterThan(145);
+    expect(sim.position().z).toBeGreaterThan(13);
+  }
+});
+
+test('a sideways landing can fall and an upper-body impact stays down until reset', () => {
+  for (const [yaw,roll,speed] of [[90,0,8],[20,115,5]]) {
+    startLanding(yaw,roll,speed);
+    let hit = false, fallen = false, sideways = false;
+    const spawn = sim.spawn;
+    for (let i=0;i<470;i++) {
+      sim.step({...neutral,steer:i>235?.7:0,jump:i>280&&i<325});
+      if (sim.stance==='sideways') sideways = true;
+      if (sim.stance==='fallen') fallen = true;
+      if (fallen) expect(sim.stance).toBe('fallen');
+      hit ||= sim.contacts.head.length>0 || sim.contacts.torso.length>0;
+    }
+    expect(sideways).toBe(true);
+    expect(hit).toBe(true);
+    expect(fallen).toBe(true);
+    expect(sim.position().y-heightAt(sim.position().x,sim.position().z)).toBeLessThan(.52);
+    expect(sim.spawn).toBe(spawn);
+    expect(sim.ticks).toBe(470);
+    expect(sim.jumpDrive.extension).toBe(0);
+  }
+});
+
+test('forward and backward butters shift physical contact and unload the opposite end', () => {
+  for (const pressure of [1,-1]) {
+    sim.reset(0);
+    run(170);
+    let samples = 0, contactPosition = 0, mostLift = 0;
+    for (let i=0;i<165;i++) {
+      sim.step({...neutral,pressure,steer:.10,twist:-.12});
+      if (i<28) continue;
+      expect(sim.stance).toBe('forward');
+      const rotation = sim.rotation('leftSki'), center = sim.position('leftSki');
+      const end = rotation.transformVector(new Vec3(0,0,-pressure*.76)).add(center);
+      const loadedEnd = rotation.transformVector(new Vec3(0,0,pressure*.76)).add(center);
+      const difference = end.y-heightAt(end.x,end.z)-(loadedEnd.y-heightAt(loadedEnd.x,loadedEnd.z));
+      mostLift = Math.max(mostLift,difference);
+      const inverse = rotation.clone().invert();
+      for (const contact of sim.contacts.leftSki) {
+        contactPosition += inverse.transformVector(contact.point.clone().sub(center)).z*contact.impulse;
+        samples += contact.impulse;
+      }
+    }
+    expect(samples).toBeGreaterThan(1);
+    expect(pressure*contactPosition/samples).toBeGreaterThan(.13);
+    expect(mostLift, `Butter direction ${pressure}`).toBeGreaterThan(.030);
+    run(50);
+    expect(Math.abs(sim.commands.pressure)).toBeLessThan(.04);
+  }
+});
+
+
+test('upper-body input redistributes physical angular momentum in free flight', () => {
+  const verticalMomentum = () => {
+    const center = sim.centerOfMass();
+    let momentum = 0;
+    for (const [name,body] of sim.bodies) {
+      const rotation = sim.rotation(name);
+      const omega = rotation.clone().invert().transformVector(sim.angular(name));
+      const inertia = vector(body.getInvInertiaDiagLocal());
+      const spin = rotation.transformVector(new Vec3(omega.x/inertia.x,omega.y/inertia.y,omega.z/inertia.z));
+      const offset = sim.position(name).sub(center);
+      momentum += spin.y+new Vec3().cross(offset,sim.velocity(name).mulScalar(body.getMass())).y;
+    }
+    return momentum;
+  };
+  for (const twist of [-1,1]) {
+    startLanding(0,0,3);
+    const momentum = verticalMomentum();
+    const heading = () => sim.rotation('torso').transformVector(Vec3.BACK).x;
+    const initial = heading();
+    run(20,{twist,steer:-twist*.45});
+    expect(sim.grounded).toBe(false);
+    expect((heading()-initial)*twist).toBeLessThan(-.12);
+    expect(Math.abs(verticalMomentum()-momentum)).toBeLessThan(1.2);
+  }
 });

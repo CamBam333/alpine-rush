@@ -81,8 +81,7 @@ export class JumpDrive {
     } else {
       this.compression *= Math.exp(-dt*10);
       const target = this.phase === 'airborne' && held ? -.53*settings.compressionDepth : 0;
-      const landing = this.phase === 'landing recovery' ? -.28*settings.landingAssistance*Math.exp(-this.time*7) : 0;
-      this.legPose += (target+landing-this.legPose)*(1-Math.exp(-dt*13));
+      this.legPose += (target-this.legPose)*(1-Math.exp(-dt*13));
       if (this.phase === 'landing recovery' && this.time >= .27) this.enter('neutral');
     }
   }

@@ -22,6 +22,7 @@ const pause = element('paused');
 const spawn = element<HTMLSelectElement>('spawn');
 const debugToggle = element('debug-toggle');
 const pauseToggle = element('pause');
+const resetProgress = element<HTMLProgressElement>('reset-progress');
 
 const STORAGE_KEY = 'stomp-tuning-v3';
 
@@ -139,7 +140,7 @@ async function game() {
 
   for (const [i,point] of SPAWNS.entries()) spawn.add(new Option(point.name,String(i)));
   function reset() {
-    input.clear();
+    input.clear(true);
     commands = { ...neutral };
     sim.reset(Number(spawn.value));
     snapshot(previous);
@@ -199,7 +200,8 @@ async function game() {
   function drawTelemetry() {
     element('speed').textContent = round(sim.velocity().length()*3.6).padStart(2,'0');
     element('rate').textContent = (sim.settings.speed*(slow ? .35 : 1)).toFixed(2)+'×';
-    const phase = sim.jumpDrive.phase === 'neutral' ? (sim.grounded ? 'ON SNOW' : 'AIRBORNE') : sim.jumpDrive.phase.toUpperCase();
+    const phase = sim.stance === 'fallen' ? 'FALLEN' : sim.jumpDrive.phase !== 'neutral'
+      ? sim.jumpDrive.phase.toUpperCase() : sim.stance === 'forward' ? 'ON SNOW' : sim.stance.toUpperCase();
     element('phase').textContent = state === 'riding' ? phase : state.toUpperCase();
     if (!debugOn) return;
     element('jump-phase').textContent = sim.jumpDrive.phase;
@@ -216,6 +218,9 @@ async function game() {
 
   app.on('update',(dt:number)=>{
     commands = input.sample();
+    const held = input.resetProgress;
+    resetProgress.hidden = held === null;
+    resetProgress.value = held ?? 0;
     if (state === 'ready' && commands.jump) {
       reset();
       commands = { ...neutral };
@@ -254,6 +259,10 @@ async function game() {
     const components = () => [...nodes.values()].reduce((count,node)=>count+node.findComponents('render').length,0);
     const arr = (v:Vec3)=>[v.x,v.y,v.z];
     const angles = (name:string)=>sim.relative(joint(name).config).getEulerAngles();
+    const endClearance = (name: string,z: number) => {
+      const point = sim.rotation(name).transformVector(new Vec3(0,0,z)).add(sim.position(name));
+      return point.y-heightAt(point.x,point.z);
+    };
     Object.assign(window,{stompDiagnostics:{
       read:()=>({
         state, ticks:sim.ticks, count, slow, sideCamera, debugOn, commands,
@@ -263,7 +272,8 @@ async function game() {
         jumpPhase:sim.jumpDrive.phase, compression:sim.jumpDrive.compression,
         extension:sim.jumpDrive.extension, correction:sim.airCorrection.length(), fps,
         skiYaw:sim.rotation('pelvis').invert().mul(sim.rotation('leftSki')).getEulerAngles().y,
-        grounded:sim.grounded, contacts:[sim.contacts.leftSki.length,sim.contacts.rightSki.length],
+        skiClearance:[endClearance('leftSki',.76),endClearance('leftSki',-.76)],
+        grounded:sim.grounded, stance:sim.stance, contacts:[sim.contacts.leftSki.length,sim.contacts.rightSki.length],
         bodies:sim.bodies.size, joints:sim.links.length, renderers:components(), settings:{...sim.settings},
       }),
       verifyModel:async (url:string)=>{
@@ -277,7 +287,7 @@ async function game() {
   snapshot(previous);
   snapshot(current);
   placeScene(1,1);
-  status.textContent = 'Control the skis with WASD and the torso with arrows. Hold and release Space to pop.';
+  status.textContent = 'A/D steer, W/S butter, arrows move your torso. Hold and release Space to pop.';
   start.disabled = false;
   app.start();
 }

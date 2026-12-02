@@ -1,6 +1,7 @@
 import type { Commands } from './physics';
 
 export const driveKeys = ['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'];
+const RESET_HOLD_MS = 300;
 const gameKeys = new Set([...driveKeys,'KeyR','KeyT','KeyF','KeyC','Escape']);
 
 type Actions = { cancelJump(): void; reset(): void; slow(): void; debug(): void; camera(): void; pause(): void };
@@ -8,10 +9,13 @@ export class Input {
   private keys = new Set<string>();
   private previousPad = new Set<number>();
   private waitForPadNeutral = false;
+  private resetStart: number | undefined;
+  private resetTimer: number | undefined;
+  private resetFired = false;
 
   constructor(private readonly actions: Actions) {
     const bindings: Record<string,()=>void> = {
-      KeyR:actions.reset, KeyT:actions.slow, KeyF:actions.debug, KeyC:actions.camera, Escape:actions.pause,
+      KeyT:actions.slow, KeyF:actions.debug, KeyC:actions.camera, Escape:actions.pause,
     };
     addEventListener('keydown',event=>{
       const nativeControl = event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement;
@@ -19,17 +23,51 @@ export class Input {
       event.preventDefault();
       if (event.repeat) return;
       this.keys.add(event.code);
+      if (event.code==='KeyR' && this.resetStart===undefined) {
+        this.resetStart = performance.now();
+        this.scheduleReset();
+      }
       bindings[event.code]?.();
     });
-    addEventListener('keyup',event=>this.keys.delete(event.code));
+    addEventListener('keyup',event=>{
+      this.keys.delete(event.code);
+      if (event.code !== 'KeyR') return;
+      this.finishReset();
+      this.clearReset();
+    });
     addEventListener('blur',()=>this.clear());
     document.addEventListener('visibilitychange',()=>{ if (document.hidden) this.clear(); });
   }
 
   pressed(key: string) { return this.keys.has(key); }
 
-  clear() {
+  get resetProgress() {
+    return this.resetStart===undefined ? null : Math.min(1,(performance.now()-this.resetStart)/RESET_HOLD_MS);
+  }
+
+  private finishReset() {
+    if (this.resetFired || this.resetProgress !== 1) return;
+    this.resetFired = true;
+    this.actions.reset();
+  }
+
+  private scheduleReset() {
+    if (this.resetStart===undefined) return;
+    const remaining = RESET_HOLD_MS-(performance.now()-this.resetStart);
+    if (remaining<=0) this.finishReset();
+    else this.resetTimer = window.setTimeout(()=>this.scheduleReset(),remaining);
+  }
+
+  private clearReset() {
+    window.clearTimeout(this.resetTimer);
+    this.resetStart = undefined;
+    this.resetTimer = undefined;
+    this.resetFired = false;
+  }
+
+  clear(preserveCompletedHold = false) {
     this.keys.clear();
+    if (!preserveCompletedHold || !this.resetFired) this.clearReset();
     this.waitForPadNeutral = true;
     this.actions.cancelJump();
   }

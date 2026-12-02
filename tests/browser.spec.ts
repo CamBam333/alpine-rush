@@ -5,12 +5,19 @@ type Snapshot = {
   commands: { steer:number; pressure:number; lean:number; twist:number; jump:boolean };
   position: number[]; skiYaw:number; waist: number[]; leftHip: number[]; renderers: number;
   bodies: number; joints: number; settings: { balance:number; airAssistance:number };
-  grounded:boolean; jumpPhase:string; compression:number; extension:number; correction:number;
+  grounded:boolean; stance:string; skiClearance:number[]; jumpPhase:string; compression:number; extension:number; correction:number;
 };
 declare global {
   interface Window { stompDiagnostics: { read():Snapshot; verifyModel(url:string):Promise<number> }; }
 }
 const read = (page:Page) => page.evaluate(()=>window.stompDiagnostics.read());
+
+async function holdReset(page: Page) {
+  const count = (await read(page)).count;
+  await page.keyboard.down('KeyR');
+  await expect.poll(async()=>(await read(page)).count).toBe(count+1);
+  await page.keyboard.up('KeyR');
+}
 
 test('loads all playground and rig models, displays the scene, and supports independent controls', async ({page},info)=>{
   const assets = new Set<string>();
@@ -66,7 +73,7 @@ test('loads all playground and rig models, displays the scene, and supports inde
   await expect(page.getByRole('button',{name:'Resume'})).toBeVisible();
   expect((await read(page)).ticks).toBe(paused.ticks);
   await page.getByRole('button',{name:'Resume'}).click();
-  await page.keyboard.press('KeyR');
+  await holdReset(page);
   expect((await read(page)).count).toBe(3);
   expect(errors).toEqual([]);
 });
@@ -103,11 +110,11 @@ test('held Space charges, release pops, reset clears input and tuning persists',
     .toMatch(/extending|airborne|landing recovery/);
   await expect(page.locator('[data-key=Space]')).not.toHaveClass(/pressed/);
 
-  await page.keyboard.press('KeyR');
+  await holdReset(page);
   await expect.poll(async()=>(await read(page)).grounded).toBe(true);
   await page.keyboard.down('Space');
   await expect.poll(async()=>(await read(page)).compression).toBeGreaterThan(.25);
-  await page.keyboard.press('KeyR');
+  await holdReset(page);
   await page.keyboard.up('Space');
   expect((await read(page)).commands.jump).toBe(false);
   expect((await read(page)).compression).toBe(0);
@@ -120,8 +127,72 @@ test('held Space charges, release pops, reset clears input and tuning persists',
   expect((await read(page)).settings.airAssistance).toBe(.6);
   await page.keyboard.press('KeyF');
   await page.getByRole('button',{name:'Reset tuning to defaults'}).click();
-  expect((await read(page)).settings.airAssistance).toBe(.25);
+  expect((await read(page)).settings.airAssistance).toBe(.15);
   await page.reload({waitUntil:'domcontentloaded'});
   await expect(page.getByRole('button',{name:'Drop in'})).toBeEnabled();
-  expect((await read(page)).settings.airAssistance).toBe(.25);
+  expect((await read(page)).settings.airAssistance).toBe(.15);
+});
+
+
+test('R needs one continuous 300 ms hold even in slow motion', async ({page},info)=>{
+  await page.goto('/?diagnostics',{waitUntil:'domcontentloaded'});
+  await page.getByRole('button',{name:'Drop in'}).click();
+  await page.keyboard.press('KeyT');
+  const count = (await read(page)).count;
+  const early = await page.evaluate(async()=>{
+    dispatchEvent(new KeyboardEvent('keydown',{code:'KeyR'}));
+    await new Promise(resolve=>setTimeout(resolve,140));
+    dispatchEvent(new KeyboardEvent('keyup',{code:'KeyR'}));
+    return window.stompDiagnostics.read().count;
+  });
+  expect(early).toBe(count);
+  await expect(page.getByRole('progressbar',{name:'Reset hold progress'})).toBeHidden();
+
+  const duration = await page.evaluate(async()=>{
+    const started = performance.now();
+    const previous = window.stompDiagnostics.read().count;
+    dispatchEvent(new KeyboardEvent('keydown',{code:'KeyR'}));
+    while (window.stompDiagnostics.read().count===previous && performance.now()-started<1600) {
+      await new Promise(resolve=>setTimeout(resolve,8));
+    }
+    return performance.now()-started;
+  });
+  expect(duration).toBeGreaterThanOrEqual(300);
+  expect(duration).toBeLessThan(650);
+  await expect(page.getByRole('progressbar',{name:'Reset hold progress'})).toBeVisible();
+  await page.screenshot({path:info.outputPath('reset-hold.png')});
+  await page.evaluate(async()=>{
+    for (let i=0;i<4;i++) {
+      dispatchEvent(new KeyboardEvent('keydown',{code:'KeyR',repeat:true}));
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+  });
+  expect((await read(page)).count).toBe(count+1);
+  expect((await read(page)).slow).toBe(true);
+  await page.keyboard.up('KeyR');
+  await expect(page.getByRole('progressbar',{name:'Reset hold progress'})).toBeHidden();
+  await holdReset(page);
+  expect((await read(page)).count).toBe(count+2);
+});
+
+
+test('W and S change ski pressure and lift opposite ends in the rendered game', async ({page},info)=>{
+  await page.goto('/?diagnostics',{waitUntil:'domcontentloaded'});
+  await page.getByRole('button',{name:'Drop in'}).click();
+  await page.keyboard.press('KeyC');
+  for (const [key,sign] of [['KeyW',1],['KeyS',-1]] as const) {
+    await expect.poll(async()=>(await read(page)).ticks).toBeGreaterThan(155);
+    await page.keyboard.down(key);
+    await page.keyboard.down('ArrowLeft');
+    await expect.poll(async()=>{
+      const current = await read(page);
+      const [tip,tail] = current.skiClearance;
+      return current.commands.pressure===sign && current.commands.twist===-1 &&
+        current.stance==='forward' && (tail-tip)*sign>.023;
+    },{timeout:12000,intervals:[60,90]}).toBe(true);
+    if (sign===1) await page.screenshot({path:info.outputPath('forward-butter.png')});
+    await page.keyboard.up('ArrowLeft');
+    await page.keyboard.up(key);
+    await holdReset(page);
+  }
 });

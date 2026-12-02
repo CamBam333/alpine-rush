@@ -61,8 +61,8 @@
       <button id="resume" class="primary">Resume</button>
     </section>
     <footer>
-      <div class="spawns"><label for="spawn">RESET POINT</label><select id="spawn"></select><button id="reset">Reset <kbd>R</kbd></button></div>
-      <div class="shortcuts"><span><kbd>WASD</kbd> Skis / pressure</span><span><kbd>↑ ↓ ← →</kbd> Torso</span><span><kbd>Space</kbd> Hold / release to pop</span><span><kbd>T</kbd> Slow</span></div>
+      <div class="spawns"><label for="spawn">RESET POINT</label><select id="spawn"></select><button id="reset" title="Hold R for 0.3 seconds, or click to reset">Reset <kbd>Hold R</kbd></button><progress id="reset-progress" aria-label="Reset hold progress" max="1" value="0" hidden></progress></div>
+      <div class="shortcuts"><span><kbd>WASD</kbd> Steer / butter</span><span><kbd>↑ ↓ ← →</kbd> Torso</span><span><kbd>Space</kbd> Hold / release to pop</span><span><kbd>T</kbd> Slow</span></div>
     </footer>
   </main>
   <script type="module" src="/src/main.ts"></script>
