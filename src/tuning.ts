@@ -2,7 +2,7 @@ export const defaults = {
   stiffness: 1, damping: 1, friction: 1, balance: .85, upper: 1, lower: 1, speed: 1,
   hip: 1.1, knee: 1.1, ankle: 1.1, hipDamping: 1, kneeDamping: 1.05, ankleDamping: 1.1, legDamping: 1, alignment: 1, steering: 1, steeringDamping: 1, grip: 1,
   butter: 1, switchDifficulty: .35,
-  torsoTwist: 1, torsoLean: 1, shoulders: 1, armExtension: 1, upperDamping: 1,
+  torsoTwist: 1, torsoLean: 1, shoulders: 1, arms: 1, armExtension: 1, upperDamping: 1, shoulderDamping: 1.05, elbowDamping: 1.05,
   compressionSpeed: 1, compressionDepth: 1, compressionStrength: 1, extensionStrength: 1, releaseResponse: 1,
   airAssistance: .15, airControl: 1, angularDamping: 1, landingAssistance: .30, correctionTorque: 24,
 };
@@ -20,7 +20,8 @@ export const tuningGroups: [string, Row[]][] = [
   ['Upper body', [
     ['torsoTwist','Torso twist strength',.25,1.6], ['torsoLean','Torso lean strength',.25,1.6],
     ['shoulders','Shoulder strength',.25,1.65], ['armExtension','Arm extension',0,1.45],
-    ['upperDamping','Upper-body damping',.45,1.65],
+    ['arms','Arm muscle strength',.35,1.65], ['upperDamping','Upper-body damping',.45,1.65],
+    ['shoulderDamping','Shoulder damping',.45,1.65], ['elbowDamping','Elbow damping',.45,1.65],
   ]],
   ['Jump', [
     ['compressionSpeed','Compression speed',.35,1.8], ['compressionDepth','Compression depth',.35,1.35], ['compressionStrength','Compression strength',.5,1.45],
@@ -34,7 +35,7 @@ export const tuningGroups: [string, Row[]][] = [
   ['General', [
     ['stiffness','Joint stiffness',.35,1.65], ['damping','Joint damping',.45,1.45],
     ['friction','Snow friction',0,2], ['balance','Ground balance assistance',0,1.5],
-    ['upper','Upper-body strength',.15,1.65], ['lower','Lower-body strength',.15,1.65],
+    ['upper','Upper-body strength',.15,1.65], ['lower','Leg muscle strength',.15,1.65],
     ['speed','Simulation speed',.1,1.5],
   ]],
 ];

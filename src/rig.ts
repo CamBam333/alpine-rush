@@ -24,7 +24,7 @@ export const parts: Record<string, PartConfig> = {
 
 export const joints: JointConfig[] = [
   { name: 'waist', parent: 'pelvis', child: 'torso', a: [0,.115,0], b: [0,-.23,0],
-    rest: [6,0,0], limits: [48,55,30], strength: 125, channel: 'upper' },
+    rest: [6,0,0], limits: [51,67,32], strength: 146, channel: 'upper' },
   { name: 'neck', parent: 'torso', child: 'head', a: [0,.235,0], b: [0,-.13,0],
     rest: [-6,0,0], limits: [35,55,35], strength: 14 },
 ];
@@ -45,11 +45,11 @@ for (const [side, sign] of [['left', 1], ['right', -1]] as const) {
     rest: Triple, limits: Triple, strength: number, channel?: 'upper'|'lower') => {
     joints.push({ name: side + name, parent, child: side + child, a, b, rest, limits, strength, channel });
   };
-  link('Shoulder', 'torso', 'UpperArm', [.23*sign,.15,0], [0,.145,0], [-10,0,23*sign], [75,55,75], 45);
-  link('Elbow', side+'UpperArm', 'Forearm', [0,-.145,0], [0,.135,0], [-23,0,0], [105,14,14], 27);
+  link('Shoulder', 'torso', 'UpperArm', [.23*sign,.15,0], [0,.145,0], [-10,0,25*sign], [75,55,77], 52);
+  link('Elbow', side+'UpperArm', 'Forearm', [0,-.145,0], [0,.135,0], [-32,0,0], [105,14,14], 33);
   link('Wrist', side+'Forearm', 'Hand', [0,-.135,0], [0,.065,0], [0,0,0], [27,20,25], 5);
-  link('Hip', 'pelvis', 'Thigh', [.165*sign,-.097,0], [0,.22,0], [-23,0,0], [83,48,29], 225, 'lower');
-  link('Knee', side+'Thigh', 'Shin', [0,-.22,0], [0,.22,0], [47,0,0], [112,9,9], 255, 'lower');
-  link('Ankle', side+'Shin', 'Boot', [0,-.22,0], [0,.070,-.038], [-24,0,0], [70,40,27], 178, 'lower');
+  link('Hip', 'pelvis', 'Thigh', [.165*sign,-.097,0], [0,.22,0], [-23,0,0], [83,48,29], 239, 'lower');
+  link('Knee', side+'Thigh', 'Shin', [0,-.22,0], [0,.22,0], [47,0,0], [112,9,9], 270, 'lower');
+  link('Ankle', side+'Shin', 'Boot', [0,-.22,0], [0,.070,-.038], [-24,0,0], [70,40,27], 189, 'lower');
   link('Binding', side+'Boot', 'Ski', [0,-.093,0], [0,.035,.025], [0,0,0], [0,0,0], 0);
 }

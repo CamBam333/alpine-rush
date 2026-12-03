@@ -4,6 +4,7 @@ type Snapshot = {
   state: string; ticks: number; count: number; slow: boolean; sideCamera: boolean; debugOn:boolean;
   commands: { steer:number; pressure:number; lean:number; twist:number; jump:boolean };
   position: number[]; skiYaw:number; waist: number[]; leftHip: number[]; renderers: number;
+  reach:number; wind:number; shoulder:number[]; pressure:number[];
   bodies: number; joints: number; settings: { balance:number; airAssistance:number };
   grounded:boolean; stance:string; skiClearance:number[]; jumpPhase:string; compression:number; extension:number; correction:number;
 };
@@ -195,4 +196,41 @@ test('W and S change ski pressure and lift opposite ends in the rendered game', 
     await page.keyboard.up(key);
     await holdReset(page);
   }
+});
+
+
+test('captures neutral, wound, compressed and airborne physical poses in sequence', async ({page},info)=>{
+  await page.goto('/?diagnostics',{waitUntil:'domcontentloaded'});
+  await page.getByRole('button',{name:'Drop in'}).click();
+  await page.keyboard.press('KeyC');
+  await page.keyboard.press('KeyT');
+  await expect.poll(async()=>(await read(page)).ticks).toBeGreaterThan(55);
+  const first = await read(page);
+  await page.screenshot({path:info.outputPath('01-neutral.png')});
+
+  await page.keyboard.down('KeyD');
+  await page.keyboard.down('ArrowLeft');
+  await expect.poll(async()=>{
+    const v = await read(page);
+    return v.reach>.68 && v.waist[1]>18 && v.skiYaw<-5 && Math.abs(v.shoulder[2]-first.shoulder[2])>14;
+  },{timeout:12000,intervals:[70,100]}).toBe(true);
+  await page.screenshot({path:info.outputPath('02-wound.png')});
+
+  await page.keyboard.down('Space');
+  await expect.poll(async()=>(await read(page)).jumpPhase,{timeout:12000}).toBe('compressed');
+  expect((await read(page)).extension).toBe(0);
+  await page.screenshot({path:info.outputPath('03-compressed.png')});
+  await page.keyboard.up('Space');
+  await page.keyboard.up('ArrowLeft');
+  await expect.poll(async()=>(await read(page)).jumpPhase,{intervals:[45,70],timeout:9000}).toBe('airborne');
+  await page.screenshot({path:info.outputPath('04-airborne.png')});
+  await page.keyboard.up('KeyD');
+
+  await page.keyboard.press('KeyF');
+  await page.getByText('Pose, contact and momentum').click();
+  await expect(page.locator('#ski-heading')).toContainText('°');
+  await expect(page.locator('#elbow-target')).toContainText('°');
+  await expect(page.locator('#linear-momentum')).toContainText('kg·m/s');
+  await expect(page.locator('#left-pressure')).toContainText(' N');
+  await page.screenshot({path:info.outputPath('05-readout.png')});
 });

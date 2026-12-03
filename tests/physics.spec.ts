@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { Quat, Vec3 } from 'playcanvas';
 import type { Bullet } from '../src/ammo';
 import { SkiSimulation, neutral, STEP, vector, type Commands } from '../src/physics';
+import { SkiContact } from '../src/snow-contact';
 import { SPAWNS, heightAt } from '../src/terrain';
 
 const require = createRequire(import.meta.url);
@@ -338,4 +339,51 @@ test('upper-body input redistributes physical angular momentum in free flight', 
     expect((heading()-initial)*twist).toBeLessThan(-.12);
     expect(Math.abs(verticalMomentum()-momentum)).toBeLessThan(1.2);
   }
+});
+
+
+test('upper-body winding reaches asymmetrically and unwinds through the actual arm bodies', () => {
+  run(125);
+  const shoulder = sim.links.find(link=>link.config.name==='leftShoulder')!;
+  const back = sim.links.find(link=>link.config.name==='rightShoulder')!;
+  const left = () => sim.relative(shoulder.config).transformVector(Vec3.DOWN);
+  const right = () => sim.relative(back.config).transformVector(Vec3.DOWN);
+  const neutralReach = left().x;
+  run(53,{twist:-1,steer:.55});
+  const held = left();
+  expect(held.x-neutralReach).toBeGreaterThan(.19);
+  expect(Math.abs(held.z-right().z)).toBeGreaterThan(.21);
+  const wound = sim.upperPose.wind;
+  run(1,{steer:.55});
+  expect(Math.abs(sim.upperPose.wind)).toBeGreaterThan(Math.abs(wound)*.85);
+  expect(left().distance(held)).toBeLessThan(.12);
+  run(52,{twist:1,steer:.55});
+  expect(sim.upperPose.wind).toBeGreaterThan(.8);
+  expect(left().distance(held)).toBeGreaterThan(.18);
+});
+
+test('three real contact regions split load and traction never pushes in the direction of slip', () => {
+  const ski = new SkiContact();
+  const contacts = [
+    { point:new Vec3(0,0,.75),normal:new Vec3(0,1,0),impulse:.30 },
+    { point:new Vec3(0,0,.03),normal:new Vec3(0,1,0),impulse:.55 },
+    { point:new Vec3(0,0,-.68),normal:new Vec3(0,1,0),impulse:.18 },
+  ];
+  ski.sample(contacts,Vec3.ZERO,Quat.IDENTITY,STEP);
+  const speed = new Vec3(2,0,7), angular = new Vec3(0,.6,0);
+  const applied: number[] = [];
+  ski.apply(Vec3.ZERO,Quat.IDENTITY,speed,angular,1,1,(force,lever)=>{
+    applied.push(lever.z);
+    expect(force.dot(speed.clone().add(new Vec3().cross(angular,lever)))).toBeLessThan(0);
+  });
+  expect(applied).toHaveLength(3);
+  expect(ski.pressure.map(Math.round)).toEqual([36,66,22]);
+  ski.sample([],Vec3.ZERO,Quat.IDENTITY,STEP);
+  expect(ski.load).toBe(0);
+  ski.apply(Vec3.ZERO,Quat.IDENTITY,speed,angular,1,1,()=>{ throw new Error('A ski in air has no ground traction'); });
+});
+
+test('the butter runout starts on a near-flat section', () => {
+  const { z } = SPAWNS[3];
+  expect(Math.abs(heightAt(0,z+2)-heightAt(0,z-2))/4).toBeLessThan(.03);
 });

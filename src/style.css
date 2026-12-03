@@ -105,3 +105,7 @@ h2 { margin: 0 0 8px; font-size: 1rem; }
 }
 
 #reset-progress { width: 42px; height: 8px; accent-color: var(--accent); }
+
+.pose-readout { margin: 6px 0 9px; }
+.pose-readout summary { cursor: pointer; font-size: 12px; font-weight: 600; }
+.pose-readout dl { margin-top: 6px; }

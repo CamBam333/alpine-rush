@@ -1,6 +1,6 @@
 # STOMP
 
-STOMP is an original freestyle skiing physics playtest. The compact playground has four jumps, rolling snow, a wide practice slope and four reset points.
+STOMP is an original freestyle skiing physics playtest. The compact playground has four jumps in three sizes, a wide practice slope and four reset points. Choose **Butter runout** for near-flat practice.
 
 ## Play
 
@@ -23,13 +23,13 @@ Try **D + Left Arrow** to steer right while winding the torso left. Hold **W** t
 
 Hold **Space** on snow to crouch. Release to extend through the supported boots. The deeper the physical crouch, the more push the leg muscles supply. Time the release with the terrain and use the arrows to prepare the torso and arms.
 
-Hold **R** for 300 ms to reset at the selected point. The countdown uses real time during slow motion and fires once per hold. A short tap cancels. The on-screen Reset button remains available. Press **F** for the input monitor and tuning panel. Settings are saved in this browser and **Reset tuning to defaults** restores the playtest values.
+Hold **R** for 300 ms to reset at the selected point. The countdown uses real time during slow motion and fires once per hold. A short tap cancels. The on-screen Reset button remains available. Press **F** for the input monitor and tuning panel. Open **Pose, contact and momentum** to compare requested and actual joint angles, measured tip, binding and tail loads, and total linear and angular momentum. Green 3D lines show actual headings and violet lines show motor targets. Settings are saved in this browser and **Reset tuning to defaults** restores the playtest values.
 
 ## Physics model
 
-The 120 Hz Bullet world uses 17 dynamic bodies and 16 articulated joints. The original GLBs, terrain, and camera remain in use. Separate strength and damping sliders tune the hips, knees, and ankles. The neutral stance resists ski crossing, and ski hulls can collide. Steering acts through the ski joints and load-sensitive grip. W/S shift part of the leg force along the contact-supported skis with a reaction at the pelvis. Physical shoulder and elbow motors and greater arm inertia change how the skier winds and unwinds.
+The 120 Hz Bullet world uses 17 dynamic bodies and 16 articulated joints. The original low-poly character, skis, camera, and course layout remain in use. Separate strength and damping sliders tune the hips, knees, and ankles. The neutral stance resists ski crossing, and ski hulls can collide. Steering acts through the ski joints and load-sensitive grip. Each ski groups Bullet contact points into tip, binding and tail regions. Each loaded region uses local slip, edge angle and contact load for traction. W/S shift part of the leg force along the contact-supported skis with a reaction at the pelvis. Torso-local shoulder targets and separate elbow motors coordinate the leading reach and trailing arm. The release blends back continuously, so the actual rigid-body arms shift inertia as the skier winds and unwinds.
 
-The pop controller drives extension forces through boot bindings while the skis contact the snow. In the air, the existing joint motors carry player input. Air stability defaults to 15% and uses equal and opposite torques to damp excess relative motion. It backs off on commanded axes and turns off at 0%. The landing setting changes leg damping after contact.
+The pop controller drives extension forces through boot bindings while the skis carry load. In the air, the existing joint motors carry player input. Air stability defaults to 15% and uses equal and opposite torques to damp excess relative motion. It backs off on commanded axes and turns off at 0%. The landing setting changes leg damping after contact.
 
 The simulation distinguishes forward, switch, and sideways travel using ski orientation and velocity. A backward landing can ride out in switch with slightly softer steering and less balance assistance. Ground support returns gradually after a usable stance develops. The old angular guide and pre-landing correction are gone. Sideways contacts can topple the skier, and sustained head, torso, or pelvis contact leaves the rider down until reset. Rigid skis, simplified contact pressure, and filtered limb self-collisions remain approximations. See [ASSETS.md](ASSETS.md) for the model system.
 

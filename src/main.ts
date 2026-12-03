@@ -196,7 +196,15 @@ async function game() {
 
   const xyz = (v:Vec3) => [v.x,v.y,v.z].map(n=>n.toFixed(1)).join(' / ');
   const round = (value:number)=>value.toFixed(0);
-  const joint = (name:string) => sim.links.find(link=>link.config.name===name)!;
+  const jointsByName = new Map(sim.links.map(link=>[link.config.name,link]));
+  const joint = (name:string) => jointsByName.get(name)!;
+  const details = document.querySelector<HTMLDetailsElement>('.pose-readout')!;
+  const angles = (name:string)=>sim.relative(joint(name).config).getEulerAngles();
+  const heading = (name:string)=>{
+    const direction = sim.rotation('pelvis').invert().transformVector(sim.rotation(name).transformVector(Vec3.BACK));
+    return Math.atan2(direction.x,direction.z)*180/Math.PI;
+  };
+  const degrees = (values:number[]) => values.map(round).join(' / ')+'°';
   function drawTelemetry() {
     element('speed').textContent = round(sim.velocity().length()*3.6).padStart(2,'0');
     element('rate').textContent = (sim.settings.speed*(slow ? .35 : 1)).toFixed(2)+'×';
@@ -214,6 +222,21 @@ async function game() {
     element('contacts').textContent = sim.contacts.leftSki.length+' / '+sim.contacts.rightSki.length;
     element('forces').textContent = ['leftSki','rightSki'].map(n=>round(sim.forces.get(n)!.length())).join(' / ')+' N';
     element('motors').textContent = ['waist','leftHip'].map(n=>round(joint(n).torque.length())).join(' / ')+' Nm';
+    if (!details.open) return;
+    element('torso-target').textContent = degrees(joint('waist').target);
+    const torso = angles('waist');
+    element('torso-actual').textContent = degrees([torso.x,torso.y,torso.z]);
+    element('ski-heading').textContent = degrees([sim.requestedSkiYaw,heading('leftSki'),heading('rightSki')]);
+    element('left-shoulder').textContent = degrees(joint('leftShoulder').target);
+    element('right-shoulder').textContent = degrees(joint('rightShoulder').target);
+    element('elbow-target').textContent = degrees([joint('leftElbow').target[0],joint('rightElbow').target[0]]);
+    element('left-pressure').textContent = sim.snow.leftSki.pressure.map(round).join(' / ')+' N';
+    element('right-pressure').textContent = sim.snow.rightSki.pressure.map(round).join(' / ')+' N';
+    const momentum = sim.momentum();
+    element('linear-momentum').textContent = xyz(momentum.linear)+' kg·m/s';
+    element('angular-momentum').textContent = xyz(momentum.angular)+' kg·m²/s';
+    element('stance-readout').textContent = sim.stance;
+
   }
 
   app.on('update',(dt:number)=>{
@@ -258,7 +281,6 @@ async function game() {
   if (new URLSearchParams(location.search).has('diagnostics')) {
     const components = () => [...nodes.values()].reduce((count,node)=>count+node.findComponents('render').length,0);
     const arr = (v:Vec3)=>[v.x,v.y,v.z];
-    const angles = (name:string)=>sim.relative(joint(name).config).getEulerAngles();
     const endClearance = (name: string,z: number) => {
       const point = sim.rotation(name).transformVector(new Vec3(0,0,z)).add(sim.position(name));
       return point.y-heightAt(point.x,point.z);
@@ -269,6 +291,9 @@ async function game() {
         position:arr(sim.position()), velocity:arr(sim.velocity()),
         waist:arr(angles('waist')), leftHip:arr(angles('leftHip')),
         shoulder:arr(angles('leftShoulder')), elbow:arr(angles('leftElbow')),
+        shoulderTargets:[...joint('leftShoulder').target,...joint('rightShoulder').target],
+        reach:sim.upperPose.reach, wind:sim.upperPose.wind,
+        pressure:[...sim.snow.leftSki.pressure,...sim.snow.rightSki.pressure],
         jumpPhase:sim.jumpDrive.phase, compression:sim.jumpDrive.compression,
         extension:sim.jumpDrive.extension, correction:sim.airCorrection.length(), fps,
         skiYaw:sim.rotation('pelvis').invert().mul(sim.rotation('leftSki')).getEulerAngles().y,

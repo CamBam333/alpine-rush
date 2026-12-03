@@ -52,6 +52,22 @@
         <kbd data-key="ArrowUp">↑</kbd><kbd data-key="ArrowDown">↓</kbd>
         <kbd data-key="ArrowLeft">←</kbd><kbd data-key="ArrowRight">→</kbd><kbd data-key="Space">Space</kbd>
       </div>
+      <details class="pose-readout">
+        <summary>Pose, contact and momentum</summary>
+        <dl>
+          <dt>Torso target XYZ</dt><dd id="torso-target"></dd>
+          <dt>Torso relative XYZ</dt><dd id="torso-actual"></dd>
+          <dt>Ski yaw target / L / R</dt><dd id="ski-heading"></dd>
+          <dt>Left shoulder XYZ</dt><dd id="left-shoulder"></dd>
+          <dt>Right shoulder XYZ</dt><dd id="right-shoulder"></dd>
+          <dt>Elbow bend L / R</dt><dd id="elbow-target"></dd>
+          <dt>Left tip/binding/tail</dt><dd id="left-pressure"></dd>
+          <dt>Right tip/binding/tail</dt><dd id="right-pressure"></dd>
+          <dt>Linear momentum</dt><dd id="linear-momentum"></dd>
+          <dt>Angular momentum</dt><dd id="angular-momentum"></dd>
+          <dt>Stance</dt><dd id="stance-readout"></dd>
+        </dl>
+      </details>
       <button id="tuning-reset" type="button">Reset tuning to defaults</button>
       <div id="settings"></div>
     </aside>

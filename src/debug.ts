@@ -1,4 +1,4 @@
-import { Application, Color, Vec3 } from 'playcanvas';
+import { Application, Color, Quat, Vec3 } from 'playcanvas';
 import { SkiSimulation } from './physics';
 import { parts, skiSections } from './rig';
 
@@ -37,6 +37,18 @@ export function drawDebug(app: Application, sim: SkiSimulation) {
     const b = sim.rotation(config.child).transformVector(new Vec3(...config.b)).add(sim.position(config.child));
     app.drawLine(sim.position(config.parent),a,orange,false);
     app.drawLine(b,sim.position(config.child),orange,false);
+  }
+  const waist = sim.links.find(link=>link.config.name==='waist')!;
+  const pelvis = sim.rotation('pelvis');
+  const torso = sim.position('torso');
+  const lineHeading = (center:Vec3,current:Quat,target:Quat,length:number)=>{
+    app.drawLine(center,center.clone().addScaled(current.transformVector(Vec3.BACK),length),green,false);
+    app.drawLine(center,center.clone().addScaled(target.transformVector(Vec3.BACK),length),violet,false);
+  };
+  lineHeading(torso,sim.rotation('torso'),pelvis.clone().mul(new Quat().setFromEulerAngles(...waist.target)),.67);
+  for (const name of ['leftSki','rightSki'] as const) {
+    lineHeading(sim.position(name),sim.rotation(name),
+      pelvis.clone().mul(new Quat().setFromEulerAngles(0,sim.requestedSkiYaw,0)),.48);
   }
   const com = sim.centerOfMass();
   for (const axis of [Vec3.RIGHT,Vec3.UP,Vec3.BACK]) {
