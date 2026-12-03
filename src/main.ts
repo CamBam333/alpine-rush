@@ -213,6 +213,7 @@ async function game() {
     element('phase').textContent = state === 'riding' ? phase : state.toUpperCase();
     if (!debugOn) return;
     element('jump-phase').textContent = sim.jumpDrive.phase;
+    element('rider-state').textContent = sim.riderState+' / '+round(100*sim.muscleActivity)+'%';
     element('correction').textContent = sim.airCorrection.length().toFixed(2)+' Nm';
     element('timing').textContent = round(fps)+' FPS / '+(STEP*1000).toFixed(2)+' ms';
     element('bodies').textContent = sim.bodies.size+' dynamic / '+sim.links.length+' joints';
@@ -299,6 +300,7 @@ async function game() {
         reach:sim.upperPose.reach, wind:sim.upperPose.wind,
         pressure:[...sim.snow.leftSki.pressure,...sim.snow.rightSki.pressure],
         jumpPhase:sim.jumpDrive.phase, compression:sim.jumpDrive.compression,
+        riderState:sim.riderState, muscleActivity:sim.muscleActivity,
         extension:sim.jumpDrive.extension, correction:sim.airCorrection.length(), fps,
         skiYaw:sim.rotation('pelvis').invert().mul(sim.rotation('leftSki')).getEulerAngles().y,
         skiClearance:[endClearance('leftSki',.76),endClearance('leftSki',-.76)],

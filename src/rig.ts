@@ -33,9 +33,9 @@ for (const [side, sign] of [['left', 1], ['right', -1]] as const) {
   const add = (part: string, model: string, mass: number, size: Triple, shape?: 'ski') => {
     parts[side + part] = { model, mass, size, shape };
   };
-  add('UpperArm', 'upper-arm', 2.45, [.115,.29,.12]);
-  add('Forearm', 'forearm', 1.55, [.10,.27,.105]);
-  add('Hand', 'hand', .48, [.09,.13,.095]);
+  add('UpperArm', 'upper-arm', 1.84, [.115,.29,.12]);
+  add('Forearm', 'forearm', 1.16, [.10,.27,.105]);
+  add('Hand', 'hand', .36, [.09,.13,.095]);
   add('Thigh', 'thigh', 6.7, [.17,.44,.17]);
   add('Shin', 'lower-leg', 3.2, [.133,.44,.135]);
   add('Boot', 'ski-boot', 1.65, [.16,.18,.29]);

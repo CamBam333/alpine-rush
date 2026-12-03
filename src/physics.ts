@@ -16,6 +16,7 @@ const analogKeys = ['pressure','steer','lean','twist'] as const;
 const wrap = (angle: number) => Math.atan2(Math.sin(angle),Math.cos(angle));
 
 export type Stance = 'airborne' | 'forward' | 'switch' | 'sideways' | 'fallen';
+export type RiderState = 'grounded' | 'compressing' | 'popping' | 'airborne controlled' | 'landing' | 'crashed';
 
 export type Commands = { pressure: number; steer: number; lean: number; twist: number; jump: boolean };
 export const neutral: Commands = { pressure: 0, steer: 0, lean: 0, twist: 0, jump: false };
@@ -49,9 +50,11 @@ export class SkiSimulation {
   readonly airCorrection = new Vec3();
   private airBlend = 0;
   private loadedAlignment = 0;
+  private landingBlend = 0;
+  muscleActivity = 1;
   stance: Stance = 'airborne';
   private stanceTime = 0;
-  private fallTime = 0;
+  private crashEvidence = 0;
   private support = 0;
   private switchDemand = 0;
 
@@ -184,6 +187,16 @@ export class SkiSimulation {
   }
 
   get grounded() { return SKIS.some(name=>this.contacts[name].length > 0); }
+  get riderState(): RiderState {
+    if (this.stance === 'fallen') return 'crashed';
+    switch (this.jumpDrive.phase) {
+      case 'compressing': case 'compressed': return 'compressing';
+      case 'extending': return 'popping';
+      case 'airborne': return 'airborne controlled';
+      case 'landing recovery': return 'landing';
+      default: return this.grounded ? 'grounded' : 'airborne controlled';
+    }
+  }
   centerOfMass() {
     const center = new Vec3();
     let total = 0;
@@ -248,12 +261,14 @@ export class SkiSimulation {
     this.airCorrection.set(0,0,0);
     this.airBlend = 0;
     this.loadedAlignment = 0;
+    this.landingBlend = 0;
+    this.muscleActivity = 1;
     this.upperPose.reset();
     this.requestedSkiYaw = 0;
     for (const ski of SKIS) this.snow[ski].sample([],Vec3.ZERO,Quat.IDENTITY,STEP);
     this.stance = 'airborne';
     this.stanceTime = 0;
-    this.fallTime = 0;
+    this.crashEvidence = 0;
     this.support = 0;
     this.switchDemand = 0;
   }
@@ -275,7 +290,7 @@ export class SkiSimulation {
     const [x,y,z] = config.rest;
     const { pressure, steer, lean } = this.commands;
     const skiInput = steer*(1-this.switchDemand*.26);
-    const pitchInput = pressure*(this.grounded ? this.settings.butter : 1.15);
+    const pitchInput = pressure*(this.settings.butter+(1.15-this.settings.butter)*this.airBlend);
     const pose = this.jumpDrive.legPose;
     const tune = this.settings;
     const side = config.child.startsWith('left') ? 1 : -1;
@@ -283,34 +298,50 @@ export class SkiSimulation {
     let muscle = 1, jointDamping = 1;
     let target: Triple = [x,y,z];
     let axisGains: Triple = [1,1,1];
+    let airInertia: Triple = [1,1,1];
+    let airResponse = 1;
+    let naturalDamping = this.airBlend;
+    let releaseInertia = 0;
     if (config.name === 'waist') {
       target = [x+lean*32*clamp(tune.torsoLean,.25,1.3),-clamp(this.upperPose.wind*57*tune.torsoTwist,-64,64),z];
       axisGains = [tune.torsoLean,tune.torsoTwist,1];
+      airInertia = [1.45,1.12,1.24];
     }
     if (config.name.endsWith('Hip')) {
       muscle = tune.hip;
       axisGains = [1,1.13+.8*this.loadedAlignment,1.08];
+      airInertia = [1.10,1.55,1.42];
       jointDamping = tune.hipDamping;
       target = [x+pose*13+pitchInput*12,-skiInput*31,-skiInput*6+side*2.3];
     }
     if (config.name.endsWith('Knee')) {
       muscle = tune.knee;
       jointDamping = tune.kneeDamping;
+      airInertia = [1.20,1.28,1.28];
       target = [x-pose*30+pitchInput*4,0,0];
     }
     if (config.name.endsWith('Ankle')) {
       muscle = tune.ankle;
       jointDamping = tune.ankleDamping;
-      target = [x+pose*14+pitchInput*(this.grounded ? 6 : 14),-skiInput*8,skiInput*11];
+      // The rigid boot and ski move as a unit. The ski adds much more pitch and yaw inertia than roll.
+      airInertia = [2.7,1.2,1];
+      airResponse = .80;
+      naturalDamping = this.airBlend*.65;
+      target = [x+pose*14+pitchInput*(6+8*this.airBlend),-skiInput*8,skiInput*11];
     }
     if (config.name.endsWith('Shoulder')) {
       muscle = tune.shoulders*tune.arms;
-      jointDamping = tune.shoulderDamping;
+      jointDamping = tune.shoulderDamping*1.18;
+      releaseInertia = 2.5;
+      naturalDamping = 1;
+      muscle *= 1.12;
       target = this.upperPose.shoulder(side,tune.armExtension);
     }
     if (config.name.endsWith('Elbow')) {
       muscle = tune.arms;
-      jointDamping = tune.elbowDamping;
+      jointDamping = tune.elbowDamping*1.10;
+      releaseInertia = .65;
+      naturalDamping = 1;
       target = this.upperPose.elbow(side);
     }
     link.target = target;
@@ -323,20 +354,24 @@ export class SkiSimulation {
     const direction = new Vec3(error.x,error.y,error.z).mulScalar(error.w < 0 ? -2 : 2);
     const relativeRate = inverse.transformVector(this.angular(config.child).sub(this.angular(config.parent)));
     const invI = vector(this.get(config.child).getInvInertiaDiagLocal());
-    const active = this.stance === 'fallen' ? .06 : 1+(tune.airControl-1)*this.airBlend;
-    const stiffness = 2350*tune.stiffness*strength*muscle*active;
+    const active = this.muscleActivity*(1+(tune.airControl-1)*this.airBlend);
+    const stiffness = 2350*tune.stiffness*strength*muscle;
     const damping = tune.damping*jointDamping*(config.channel === 'lower' ? tune.legDamping : tune.upperDamping);
-    const landing = config.channel === 'lower' && this.grounded &&
-      this.jumpDrive.phase === 'landing recovery' ? tune.landingAssistance : 0;
-    const kd = 35*damping*Math.sqrt(strength) + 24*landing;
-    const pd = (error: number, rate: number, inertia: number, gain: number) => {
-      const kp = stiffness*gain;
-      return (error*kp-rate*(kd+kp*STEP))/(Math.max(inertia,.01)*(1+kd*STEP+kp*STEP*STEP));
+    const landing = config.channel === 'lower' ? this.landingBlend*tune.landingAssistance : 0;
+    const pd = (error: number, rate: number, inverseInertia: number, axis: number) => {
+      const kp = stiffness*axisGains[axis]*active*(1+(airResponse-1)*this.airBlend);
+      const baseline = 35*Math.sqrt(strength);
+      const kd = (baseline+(1.89*Math.sqrt(kp)-baseline)*naturalDamping)*damping+40*landing;
+      // Engage more of the motor's authority to brake the forearm and hand on return.
+      const armLoad = releaseInertia*this.upperPose.armRelaxation*(axis===1 ? .18 : 1);
+      const inertiaScale = 1+(airInertia[axis]-1)*this.airBlend+armLoad;
+      return inertiaScale*(error*kp-rate*(kd+kp*STEP))/
+        (Math.max(inverseInertia,.01)*(1+kd*STEP+kp*STEP*STEP));
     };
     const torque = new Vec3(
-      pd(direction.x,relativeRate.x,invI.x,axisGains[0]),
-      pd(direction.y,relativeRate.y,invI.y,axisGains[1]),
-      pd(direction.z,relativeRate.z,invI.z,axisGains[2]),
+      pd(direction.x,relativeRate.x,invI.x,0),
+      pd(direction.y,relativeRate.y,invI.y,1),
+      pd(direction.z,relativeRate.z,invI.z,2),
     );
     const maxTorque = config.strength*strength*active*Math.sqrt(muscle);
     if (torque.lengthSq() > maxTorque**2) torque.normalize().mulScalar(maxTorque);
@@ -369,8 +404,11 @@ export class SkiSimulation {
       const axis = span.clone().mulScalar(1/length);
       const squeeze = Math.max(0,-this.jumpDrive.legPose);
       const stiffness = this.settings.stiffness*(1+(this.settings.compressionStrength-1)*squeeze);
-      const damping = this.settings.damping*this.settings.legDamping;
-      const axial = clamp((rest-length)*2150*stiffness-speed.dot(axis)*145*damping,-185,720);
+      const damping = this.settings.damping*this.settings.legDamping*
+        (1+this.landingBlend*this.settings.landingAssistance*.45);
+      // Unloaded legs follow their joint targets instead of fighting full standing spring force.
+      const axial = clamp((rest-length)*2150*stiffness-speed.dot(axis)*145*damping,-185,720)*
+        (1-.45*this.airBlend);
       const force = axis.mulScalar(axial);
       if (balance) {
         // On snow, the balance assist also drives each boot towards the stance below its hip.
@@ -447,7 +485,9 @@ export class SkiSimulation {
     const target = -.78*steer*softer*Math.sqrt(this.settings.steering);
     this.requestedSkiYaw = target/DEG;
     const neutralAlignment = this.loadedAlignment*(1-.52*Math.abs(steer)-.29*Math.abs(this.commands.pressure));
-    const parallel = neutralAlignment * clamp((divergence*78+(rates[1]-rates[0])*5.5*this.settings.steeringDamping)*this.settings.alignment,-38,38);
+    const airAlignment = this.airBlend*.27*(1-.60*Math.abs(steer));
+    const parallel = clamp((divergence*78+(rates[1]-rates[0])*5.5*this.settings.steeringDamping)*this.settings.alignment,-38,38)*
+      (neutralAlignment+airAlignment);
     const neutralTracking = (.10+.20*(1-Math.abs(steer))**3)*neutralAlignment;
     const commandedTracking = .90*Math.abs(steer);
     let reaction = 0;
@@ -500,15 +540,6 @@ export class SkiSimulation {
 
   private updateStance() {
     if (this.stance === 'fallen') return;
-    const impact = ['head','torso','pelvis'].some(name=>this.contacts[name].some(point=>point.impulse>.035));
-    this.fallTime = impact ? this.fallTime+STEP : Math.max(0,this.fallTime-STEP*.35);
-    if (this.fallTime > .07) {
-      this.stance = 'fallen';
-      this.support = 0;
-      this.jumpDrive.reset();
-      return;
-    }
-
     const normal = new Vec3();
     for (const ski of SKIS) {
       for (const patch of this.snow[ski].regions) normal.addScaled(patch.normal,patch.weight);
@@ -517,12 +548,36 @@ export class SkiSimulation {
     else normal.normalize();
     const velocity = this.velocity();
     velocity.addScaled(normal,-velocity.dot(normal));
-    const heading = this.rotation('leftSki').transformVector(Vec3.BACK)
-      .add(this.rotation('rightSki').transformVector(Vec3.BACK));
+    const leftHeading = this.rotation('leftSki').transformVector(Vec3.BACK);
+    const rightHeading = this.rotation('rightSki').transformVector(Vec3.BACK);
+    const skisDiverged = leftHeading.dot(rightHeading) < .55;
+    const heading = leftHeading.add(rightHeading);
     heading.addScaled(normal,-heading.dot(normal));
     const dot = heading.normalize().dot(velocity.clone().normalize());
     const p = this.position();
     const clear = p.y-heightAt(p.x,p.z);
+    // Repeated body load, especially with no usable ski support, confirms a crash.
+    let core = 0, limbs = 0;
+    for (const [name,contacts] of Object.entries(this.contacts)) {
+      if (parts[name].shape || name.endsWith('Boot')) continue;
+      for (const {impulse} of contacts) {
+        if (name==='head' || name==='torso' || name==='pelvis') core += impulse;
+        else limbs += impulse;
+      }
+    }
+    const skiLoad = this.snow.leftSki.load+this.snow.rightSki.load;
+    const lossOfSupport = skiLoad < 180 || clear < .52;
+    const impact = core > 1.0;
+    const sustainedLimbLoad = lossOfSupport && clear < .66 && limbs > (skisDiverged ? 1.5 : 2.1);
+    if (impact || sustainedLimbLoad) {
+      this.crashEvidence += STEP*(impact ? 1+clamp((core-3)/18,0,1.4) : .65);
+    } else this.crashEvidence = Math.max(0,this.crashEvidence-STEP*(lossOfSupport ? .65 : 2));
+    if (this.crashEvidence >= .085) {
+      this.stance = 'fallen';
+      this.support = 0;
+      this.jumpDrive.reset();
+      return;
+    }
     const skiUp = Math.max(...SKIS.filter(name=>this.contacts[name].length>0)
       .map(name=>this.rotation(name).transformVector(Vec3.UP).y));
     const stance: Stance = !this.grounded ? 'airborne' :
@@ -575,11 +630,16 @@ export class SkiSimulation {
       this.jumpDrive.update(this.commands.jump,this.grounded,stanceHeight,this.settings,STEP);
     }
     this.airBlend += (Number(!this.grounded)-this.airBlend)*(1-Math.exp(-STEP*13));
+    const landing = this.jumpDrive.phase === 'landing recovery' && this.grounded;
+    this.landingBlend += (Number(landing)-this.landingBlend)*(1-Math.exp(-STEP*(landing ? 28 : 11)));
+    const activity = this.stance === 'fallen' ? .06 : 1;
+    this.muscleActivity += (activity-this.muscleActivity)*(1-Math.exp(-STEP*19));
     // Running-stance support fades as the skis unload.
     const load = this.snow.leftSki.load+this.snow.rightSki.load;
     const alignment = this.support*clamp(load/450,0,1);
     this.loadedAlignment += (alignment-this.loadedAlignment)*(1-Math.exp(-STEP*24));
-    this.upperPose.update(this.commands.twist,this.commands.lean,
+    const armInput = this.stance === 'fallen' ? 0 : command.twist;
+    this.upperPose.update(this.commands.twist,armInput,this.commands.lean,
       this.jumpDrive.compression,this.jumpDrive.extension,this.airBlend,STEP);
     for (const force of this.forces.values()) force.set(0,0,0);
     for (const link of this.links) this.motor(link);

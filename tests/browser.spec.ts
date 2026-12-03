@@ -7,6 +7,7 @@ type Snapshot = {
   reach:number; wind:number; shoulder:number[]; armLifts:number[]; pressure:number[];
   bodies: number; joints: number; settings: { balance:number; airAssistance:number };
   grounded:boolean; stance:string; skiClearance:number[]; jumpPhase:string; compression:number; extension:number; correction:number;
+  riderState:string; muscleActivity:number;
 };
 declare global {
   interface Window { stompDiagnostics: { read():Snapshot; verifyModel(url:string):Promise<number> }; }
@@ -224,7 +225,10 @@ test('captures neutral, wound, compressed and airborne physical poses in sequenc
   await page.keyboard.up('ArrowRight');
   await page.keyboard.down('ArrowLeft');
   await page.keyboard.up('Space');
-  await expect.poll(async()=>(await read(page)).jumpPhase,{intervals:[45,70],timeout:9000}).toBe('airborne');
+  await expect.poll(async()=>{
+    const runner = await read(page);
+    return runner.riderState==='airborne controlled' && runner.muscleActivity===1;
+  },{intervals:[45,70],timeout:9000}).toBe(true);
   await page.screenshot({path:info.outputPath('04-airborne.png')});
   await page.keyboard.up('ArrowLeft');
   await page.keyboard.up('KeyA');
@@ -234,6 +238,7 @@ test('captures neutral, wound, compressed and airborne physical poses in sequenc
   await expect(page.locator('#ski-heading')).toContainText('°');
   await expect(page.locator('#elbow-target')).toContainText('°');
   await expect(page.locator('#linear-momentum')).toContainText('kg·m/s');
+  await expect(page.locator('#rider-state')).toContainText('%');
   await expect(page.locator('#left-pressure')).toContainText(' N');
   await page.screenshot({path:info.outputPath('05-readout.png')});
 });

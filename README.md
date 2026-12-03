@@ -31,9 +31,11 @@ The 120 Hz Bullet world uses 17 dynamic bodies and 16 articulated joints. The or
 
 W/S shift part of the leg force along the contact-supported skis with a reaction at the pelvis. Torso-local targets lift the arms toward shoulder height, with different sweeps and elbow bends for the leading and trailing arms. The arms remain rigid bodies and change the skier's inertia as they wind and unwind.
 
-The pop controller drives extension forces through boot bindings while the skis carry load. In the air, the existing joint motors carry player input. Air stability defaults to 15% and uses equal and opposite torques to damp excess relative motion. It backs off on commanded axes and turns off at 0%. The landing setting changes leg damping after contact.
+The pop controller drives extension forces through boot bindings while the skis carry load. The shoulder, forearm and hand bodies are about 25% lighter. Arm targets respond on their own time scale, with damped motors and the same broad wind-up sweep.
 
-The simulation distinguishes forward, switch, and sideways travel using ski orientation and velocity. A backward landing can ride out in switch with slightly softer steering and less balance assistance. Ground support returns gradually after a usable stance develops. The old angular guide and pre-landing correction are gone. Sideways contacts can topple the skier, and sustained head, torso, or pelvis contact leaves the rider down until reset. Rigid skis, simplified contact pressure, and filtered limb self-collisions remain approximations. See [ASSETS.md](ASSETS.md) for the model system.
+In flight, the active joints hold a pose relative to one another, including when the skier is inverted. Ankle motors account for the extra inertia of the attached skis. A separate bounded torque between the skis helps them stay parallel, while WASD and the arrows still control different parts of the rig. Air stability defaults to 15% and uses equal and opposite torques to damp excess relative motion. It backs off on commanded axes and turns off at 0%. The landing setting blends leg damping in after contact.
+
+The simulation distinguishes forward, switch, and sideways travel using ski orientation and velocity. A backward landing can ride out in switch with slightly softer steering and less balance assistance. Repeated or heavy body contact can confirm a crash, with low ski support and divergent skis making sustained limb contact more significant. The muscles then relax into a ragdoll that stays down until reset. Rigid skis, simplified contact pressure, and filtered limb self-collisions remain approximations. See [ASSETS.md](ASSETS.md) for the model system.
 
 ## Cloud development
 

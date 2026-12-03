@@ -28,7 +28,7 @@ export const tuningGroups: [string, Row[]][] = [
     ['extensionStrength','Extension strength',0,1.6], ['releaseResponse','Release response',.4,1.8],
   ]],
   ['Air and landing', [
-    ['airAssistance','Air stability assistance',0,1], ['airControl','Air control strength',.15,1.6],
+    ['airAssistance','Air stability assistance',0,1], ['airControl','Air muscle strength',.75,1.6],
     ['angularDamping','Angular damping',0,2], ['landingAssistance','Landing leg damping',0,1],
     ['correctionTorque','Maximum correction torque (Nm)',0,65,1],
   ]],

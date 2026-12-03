@@ -226,27 +226,105 @@ test('reset during a held charge clears joint commands, contacts and assistance'
 });
 
 // Seed an airborne impact as a test fixture, then let Bullet resolve the contact.
-function startLanding(yaw: number, roll: number, speed: number) {
+function startLanding(yaw: number, roll: number, speed: number, lift = .77, spin = 0) {
   sim.reset(0);
   const turn = new Quat().setFromAxisAngle(new Vec3(0,1,.215).normalize(),yaw);
   turn.mul(new Quat().setFromEulerAngles(roll,0,0));
   const pivot = sim.position(), offset = new ammo.btVector3(0,0,0);
   const velocity = new ammo.btVector3(0,-1,speed);
+  const angular = new ammo.btVector3(spin,0,0);
+  const center = sim.centerOfMass().sub(pivot);
   const q = new ammo.btQuaternion();
   const t = new ammo.btTransform();
   for (const [name,body] of sim.bodies) {
-    const p = turn.transformVector(sim.position(name).sub(pivot)).add(pivot);
-    offset.setValue(p.x,p.y+.77,p.z);
+    const local = sim.position(name).sub(pivot);
+    const p = turn.transformVector(local).add(pivot);
+    offset.setValue(p.x,p.y+lift,p.z);
     const rot = turn.clone().mul(sim.rotation(name));
     q.setValue(rot.x,rot.y,rot.z,rot.w);
     t.setIdentity(); t.setOrigin(offset); t.setRotation(q);
     body.setCenterOfMassTransform(t);
     body.getMotionState().setWorldTransform(t);
+    const radius = turn.transformVector(local.sub(center));
+    velocity.setValue(0,-1-spin*radius.z,speed+spin*radius.y);
     body.setLinearVelocity(velocity);
+    body.setAngularVelocity(angular);
     sim.world.updateSingleAabb(body);
   }
-  [offset,velocity,q,t].forEach(value=>ammo.destroy(value));
+  [offset,velocity,angular,q,t].forEach(value=>ammo.destroy(value));
 }
+
+test('ordinary takeoff settles into a supported relative pose before touchdown', () => {
+  const ankles = sim.links.filter(link=>link.config.name.endsWith('Ankle'));
+  run(144);
+  run(65,{jump:true});
+  expect(sim.riderState).toBe('compressing');
+  let popping = false, landing = false, airborne = 0, consecutive = 0;
+  let worstSkew = 0, worstAnklePitchError = 0;
+  for (let tick=0;tick<140;tick++) {
+    sim.step(neutral);
+    popping ||= sim.riderState==='popping';
+    landing ||= sim.riderState==='landing';
+    if (landing) break;
+    consecutive = sim.riderState==='airborne controlled' && !sim.grounded ? consecutive+1 : 0;
+    if (consecutive < 12) continue;
+    airborne++;
+    expect(sim.muscleActivity).toBe(1);
+    const left = sim.rotation('leftSki').transformVector(Vec3.BACK);
+    const right = sim.rotation('rightSki').transformVector(Vec3.BACK);
+    const skew = Math.acos(Math.min(1,left.dot(right)))*180/Math.PI;
+    worstSkew = Math.max(worstSkew,skew);
+    for (const ankle of ankles) {
+      const pitch = sim.relative(ankle.config).getEulerAngles().x;
+      worstAnklePitchError = Math.max(worstAnklePitchError,Math.abs(pitch-ankle.target[0]));
+    }
+  }
+  expect(popping).toBe(true);
+  expect(landing).toBe(true);
+  expect(airborne).toBeGreaterThan(27);
+  expect(worstSkew).toBeLessThan(16);
+  expect(worstAnklePitchError).toBeLessThan(33);
+});
+
+test('a rotating skier keeps all major joints active through inversion', () => {
+  startLanding(0,0,3,6,6.2);
+  const byName = (name:string)=>sim.links.find(link=>link.config.name===name)!;
+  const joints = ['waist','neck','leftHip','leftKnee','leftAnkle','leftShoulder','leftElbow'].map(byName);
+  const active = joints.map(()=>0);
+  let inverted = 0, mostInverted = 1, seenPose = false;
+  const before = sim.momentum().angular.x;
+  for (let tick=0;tick<92;tick++) {
+    sim.step({...neutral,twist:.63,steer:-.52,pressure:.52,lean:.22});
+    expect(sim.riderState).toBe('airborne controlled');
+    expect(sim.muscleActivity).toBe(1);
+    expect(sim.grounded).toBe(false);
+    const up = sim.rotation('pelvis').transformVector(Vec3.UP).y;
+    mostInverted = Math.min(mostInverted,up);
+    if (up>-.50) continue;
+    inverted++;
+    for (const [index,{torque}] of joints.entries()) active[index] = Math.max(active[index],torque.length());
+    const waist = sim.relative(byName('waist').config).getEulerAngles();
+    const knee = sim.relative(byName('leftKnee').config).getEulerAngles();
+    seenPose ||= waist.y < -19 && knee.x > 26 && knee.x < 67;
+  }
+  expect(mostInverted).toBeLessThan(-.80);
+  expect(inverted).toBeGreaterThan(14);
+  expect(Math.min(...active)).toBeGreaterThan(.1);
+  expect(seenPose).toBe(true);
+  expect(Math.abs(sim.momentum().angular.x-before)).toBeLessThan(3.5);
+});
+
+test('a brush of the hand during a supported run keeps the muscles engaged', () => {
+  run(150);
+  expect(sim.stance).toBe('forward');
+  // Feed several light contacts through the same contact readout used by the crash detector.
+  for (let frame=0;frame<18;frame++) {
+    sim.contacts.leftHand.push({point:sim.position('leftHand'),normal:new Vec3(0,1,0),impulse:.45});
+    sim.step(neutral);
+    expect(sim.riderState).toBe('grounded');
+    expect(sim.muscleActivity).toBe(1);
+  }
+});
 
 test('forward and switch landings keep the actual travel direction', () => {
   for (const yaw of [0,180]) {
@@ -275,7 +353,11 @@ test('a sideways landing can fall and an upper-body impact stays down until rese
     for (let i=0;i<470;i++) {
       sim.step({...neutral,steer:i>235?.7:0,jump:i>280&&i<325});
       if (sim.stance==='sideways') sideways = true;
-      if (sim.stance==='fallen') fallen = true;
+      if (sim.stance==='fallen' && !fallen) {
+        expect(sim.riderState).toBe('crashed');
+        expect(sim.muscleActivity).toBeGreaterThan(.7);
+        fallen = true;
+      }
       if (fallen) expect(sim.stance).toBe('fallen');
       hit ||= sim.contacts.head.length>0 || sim.contacts.torso.length>0;
     }
@@ -286,6 +368,9 @@ test('a sideways landing can fall and an upper-body impact stays down until rese
     expect(sim.spawn).toBe(spawn);
     expect(sim.ticks).toBe(470);
     expect(sim.jumpDrive.extension).toBe(0);
+    expect(sim.muscleActivity).toBeLessThan(.075);
+    sim.reset(spawn);
+    expect(sim.muscleActivity).toBe(1);
   }
 });
 
@@ -363,6 +448,30 @@ test('upper-body winding reaches asymmetrically and unwinds through the actual a
   run(59,{twist:1,steer:.55});
   expect(sim.upperPose.wind).toBeGreaterThan(.8);
   expect(left().distance(held)).toBeGreaterThan(.18);
+});
+
+test('the lighter arms move early, reverse quickly, and settle on release', () => {
+  run(140);
+  const shoulder = sim.links.find(link=>link.config.name==='leftShoulder')!;
+  const arm = () => sim.relative(shoulder.config).transformVector(Vec3.DOWN);
+  const before = arm();
+  run(20,{twist:1});
+  const motion = Math.acos(Math.min(1,before.dot(arm())))*180/Math.PI;
+  expect(motion).toBeGreaterThan(11);
+  run(45,{twist:1});
+  const wound = arm();
+  run(25,{twist:-1});
+  expect(arm().distance(wound)).toBeGreaterThan(.55);
+  run(55,{twist:-1});
+  run(30);
+  expect(arm().distance(before)).toBeLessThan(.34);
+  run(90);
+  let residualSwing = 0;
+  for (let tick=0;tick<76;tick++) {
+    sim.step(neutral);
+    residualSwing = Math.max(residualSwing,arm().distance(before));
+  }
+  expect(residualSwing).toBeLessThan(.26);
 });
 
 test('alternating torso wind-ups keep both skis tracking downhill', () => {
