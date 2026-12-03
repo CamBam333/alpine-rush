@@ -4,7 +4,7 @@ type Snapshot = {
   state: string; ticks: number; count: number; slow: boolean; sideCamera: boolean; debugOn:boolean;
   commands: { steer:number; pressure:number; lean:number; twist:number; jump:boolean };
   position: number[]; skiYaw:number; waist: number[]; leftHip: number[]; renderers: number;
-  reach:number; wind:number; shoulder:number[]; pressure:number[];
+  reach:number; wind:number; shoulder:number[]; armLifts:number[]; pressure:number[];
   bodies: number; joints: number; settings: { balance:number; airAssistance:number };
   grounded:boolean; stance:string; skiClearance:number[]; jumpPhase:string; compression:number; extension:number; correction:number;
 };
@@ -208,11 +208,12 @@ test('captures neutral, wound, compressed and airborne physical poses in sequenc
   const first = await read(page);
   await page.screenshot({path:info.outputPath('01-neutral.png')});
 
-  await page.keyboard.down('KeyD');
-  await page.keyboard.down('ArrowLeft');
+  await page.keyboard.down('KeyA');
+  await page.keyboard.down('ArrowRight');
   await expect.poll(async()=>{
     const v = await read(page);
-    return v.reach>.68 && v.waist[1]>18 && v.skiYaw<-5 && Math.abs(v.shoulder[2]-first.shoulder[2])>14;
+    return v.grounded && v.waist[1]<-42 && v.skiYaw>5 && Math.max(...v.armLifts)>68 &&
+      Math.max(...first.armLifts)<32;
   },{timeout:12000,intervals:[70,100]}).toBe(true);
   await page.screenshot({path:info.outputPath('02-wound.png')});
 
@@ -220,11 +221,13 @@ test('captures neutral, wound, compressed and airborne physical poses in sequenc
   await expect.poll(async()=>(await read(page)).jumpPhase,{timeout:12000}).toBe('compressed');
   expect((await read(page)).extension).toBe(0);
   await page.screenshot({path:info.outputPath('03-compressed.png')});
+  await page.keyboard.up('ArrowRight');
+  await page.keyboard.down('ArrowLeft');
   await page.keyboard.up('Space');
-  await page.keyboard.up('ArrowLeft');
   await expect.poll(async()=>(await read(page)).jumpPhase,{intervals:[45,70],timeout:9000}).toBe('airborne');
   await page.screenshot({path:info.outputPath('04-airborne.png')});
-  await page.keyboard.up('KeyD');
+  await page.keyboard.up('ArrowLeft');
+  await page.keyboard.up('KeyA');
 
   await page.keyboard.press('KeyF');
   await page.getByText('Pose, contact and momentum').click();

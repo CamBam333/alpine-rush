@@ -44,14 +44,17 @@ test('articulated body travels downhill on actual ski contacts and resets at eve
 test('opposing controls actuate the waist and hip separately', () => {
   for (const steer of [-1,1]) {
     sim.reset(0);
-    run(80);
-    run(70,{ steer,twist:-steer,lean:.35 });
+    run(140);
+    run(100,{ steer,twist:-steer,lean:.15 });
     const waist = sim.links.find(link=>link.config.name==='waist')!;
     const hip = sim.links.find(link=>link.config.name==='leftHip')!;
     expect(waist.target[1]*hip.target[1]).toBeLessThan(0);
     expect(sim.relative(waist.config).transformVector(Vec3.BACK).x*steer).toBeGreaterThan(.12);
     const skiRelative = sim.rotation('pelvis').invert().mul(sim.rotation('leftSki'));
     expect(skiRelative.transformVector(Vec3.BACK).x*steer).toBeLessThan(-.12);
+    expect(sim.rotation('leftSki').transformVector(Vec3.BACK).x*steer).toBeLessThan(-.12);
+    expect(sim.velocity().normalize().x*steer).toBeLessThan(-.08);
+    expect(sim.stance).toBe('forward');
   }
 });
 
@@ -357,9 +360,90 @@ test('upper-body winding reaches asymmetrically and unwinds through the actual a
   run(1,{steer:.55});
   expect(Math.abs(sim.upperPose.wind)).toBeGreaterThan(Math.abs(wound)*.85);
   expect(left().distance(held)).toBeLessThan(.12);
-  run(52,{twist:1,steer:.55});
+  run(59,{twist:1,steer:.55});
   expect(sim.upperPose.wind).toBeGreaterThan(.8);
   expect(left().distance(held)).toBeGreaterThan(.18);
+});
+
+test('alternating torso wind-ups keep both skis tracking downhill', () => {
+  const degrees = 180/Math.PI;
+  const waist = sim.links.find(link=>link.config.name==='waist')!;
+  const shoulders = sim.links.filter(link=>link.config.name.endsWith('Shoulder'));
+  const skis = ['leftSki','rightSki'];
+  const heading = (direction:Vec3) => Math.atan2(direction.x,direction.z)*degrees;
+  const lean = (angle:Vec3) => Math.acos(Math.min(1,Math.max(-1,angle.dot(Vec3.DOWN))))*degrees;
+  for (const firstTurn of [-1,1]) {
+    sim.reset(0);
+    run(140);
+    for (const {config} of shoulders) {
+      const lift = lean(sim.relative(config).transformVector(Vec3.DOWN));
+      expect(lift).toBeGreaterThan(14);
+      expect(lift).toBeLessThan(30);
+    }
+    const start = sim.position();
+    const maxArmLift = [0,0];
+    let maxSkiYaw = 0, sumSkiYaw = 0, maxTravelYaw = 0, maxTorsoYaw = 0, crossings = 0;
+    let worstShoulderGap = 0;
+    for (let tick=0;tick<390;tick++) {
+      const twist = Math.floor(tick/65)%2===0 ? firstTurn : -firstTurn;
+      sim.step({...neutral,twist});
+      expect(sim.stance).toBe('forward');
+      expect(Math.abs(sim.requestedSkiYaw)).toBe(0);
+      maxTravelYaw = Math.max(maxTravelYaw,Math.abs(heading(sim.velocity())));
+      maxTorsoYaw = Math.max(maxTorsoYaw,Math.abs(sim.relative(waist.config).getEulerAngles().y));
+      for (const name of skis) {
+        const yaw = Math.abs(heading(sim.rotation(name).transformVector(Vec3.BACK)));
+        maxSkiYaw = Math.max(maxSkiYaw,yaw);
+        sumSkiYaw += yaw;
+      }
+      for (const [i,{config}] of shoulders.entries()) {
+        maxArmLift[i] = Math.max(maxArmLift[i],lean(sim.relative(config).transformVector(Vec3.DOWN)));
+        const a = sim.rotation(config.parent).transformVector(new Vec3(...config.a)).add(sim.position(config.parent));
+        const b = sim.rotation(config.child).transformVector(new Vec3(...config.b)).add(sim.position(config.child));
+        worstShoulderGap = Math.max(worstShoulderGap,a.distance(b));
+      }
+      const across = sim.rotation('pelvis').transformVector(Vec3.RIGHT);
+      for (const end of [-.68,.75]) {
+        const [left,right] = skis.map(name=>sim.rotation(name).transformVector(new Vec3(0,0,end)).add(sim.position(name)));
+        if (left.sub(right).dot(across)<0) crossings++;
+      }
+    }
+    expect(sim.position().z-start.z).toBeGreaterThan(12);
+    expect(maxSkiYaw).toBeLessThan(16);
+    expect(sumSkiYaw/(390*skis.length)).toBeLessThan(5.5);
+    expect(maxTravelYaw).toBeLessThan(8);
+    expect(Math.abs(sim.position().x-start.x)).toBeLessThan(.55);
+    expect(maxTorsoYaw).toBeGreaterThan(45);
+    expect(maxTorsoYaw).toBeLessThan(65);
+    expect(Math.min(...maxArmLift)).toBeGreaterThan(75);
+    expect(Math.max(...maxArmLift)).toBeLessThan(97);
+    expect(worstShoulderGap).toBeLessThan(.035);
+    expect(crossings).toBe(0);
+  }
+});
+
+test('the direction and timing of a wound-up release change airborne angular momentum', () => {
+  const takeoff = (twist:number, earlyReversal:number) => {
+    sim.reset(0);
+    run(145);
+    run(70,{twist,jump:true});
+    expect(sim.grounded).toBe(true);
+    expect(sim.jumpDrive.phase).toBe('compressed');
+    expect(sim.jumpDrive.extension).toBe(0);
+    expect(sim.upperPose.wind*twist).toBeGreaterThan(.94);
+    run(earlyReversal,{twist:-twist,jump:true});
+    for (let tick=0;tick<60;tick++) {
+      sim.step({...neutral,twist:-twist});
+      if (sim.jumpDrive.phase==='airborne' && !sim.grounded) return sim.momentum().angular.y;
+    }
+    throw new Error('Charged release did not lead to free flight');
+  };
+  const right = takeoff(1,0);
+  const left = takeoff(-1,0);
+  const early = takeoff(1,20);
+  expect(right).toBeLessThan(-2);
+  expect(left).toBeGreaterThan(2);
+  expect(early-right).toBeGreaterThan(5);
 });
 
 test('three real contact regions split load and traction never pushes in the direction of slip', () => {
@@ -378,8 +462,13 @@ test('three real contact regions split load and traction never pushes in the dir
   });
   expect(applied).toHaveLength(3);
   expect(ski.pressure.map(Math.round)).toEqual([36,66,22]);
+  const yawDrag = ski.yawDrag(angular,1,1);
+  expect(yawDrag.dot(angular)).toBeLessThan(0);
+  expect(yawDrag.length()).toBeLessThanOrEqual(ski.load*.55);
+  expect(ski.yawDrag(angular,1,0).length()).toBe(0);
   ski.sample([],Vec3.ZERO,Quat.IDENTITY,STEP);
   expect(ski.load).toBe(0);
+  expect(ski.yawDrag(angular,1,1).length()).toBe(0);
   ski.apply(Vec3.ZERO,Quat.IDENTITY,speed,angular,1,1,()=>{ throw new Error('A ski in air has no ground traction'); });
 });
 

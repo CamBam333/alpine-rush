@@ -48,6 +48,7 @@ export class SkiSimulation {
   readonly jumpDrive = new JumpDrive();
   readonly airCorrection = new Vec3();
   private airBlend = 0;
+  private loadedAlignment = 0;
   stance: Stance = 'airborne';
   private stanceTime = 0;
   private fallTime = 0;
@@ -246,6 +247,7 @@ export class SkiSimulation {
     this.jumpDrive.reset();
     this.airCorrection.set(0,0,0);
     this.airBlend = 0;
+    this.loadedAlignment = 0;
     this.upperPose.reset();
     this.requestedSkiYaw = 0;
     for (const ski of SKIS) this.snow[ski].sample([],Vec3.ZERO,Quat.IDENTITY,STEP);
@@ -287,9 +289,9 @@ export class SkiSimulation {
     }
     if (config.name.endsWith('Hip')) {
       muscle = tune.hip;
-      axisGains = [1,1.13,1.08];
+      axisGains = [1,1.13+.8*this.loadedAlignment,1.08];
       jointDamping = tune.hipDamping;
-      target = [x+pose*13+pitchInput*12,-skiInput*27,-skiInput*6+side*2.3];
+      target = [x+pose*13+pitchInput*12,-skiInput*31,-skiInput*6+side*2.3];
     }
     if (config.name.endsWith('Knee')) {
       muscle = tune.knee;
@@ -299,7 +301,7 @@ export class SkiSimulation {
     if (config.name.endsWith('Ankle')) {
       muscle = tune.ankle;
       jointDamping = tune.ankleDamping;
-      target = [x+pose*14+pitchInput*(this.grounded ? 6 : 14),-skiInput*8,skiInput*9];
+      target = [x+pose*14+pitchInput*(this.grounded ? 6 : 14),-skiInput*8,skiInput*11];
     }
     if (config.name.endsWith('Shoulder')) {
       muscle = tune.shoulders*tune.arms;
@@ -339,6 +341,12 @@ export class SkiSimulation {
     const maxTorque = config.strength*strength*active*Math.sqrt(muscle);
     if (torque.lengthSq() > maxTorque**2) torque.normalize().mulScalar(maxTorque);
     child.transformVector(torque,link.torque);
+    if (config.name === 'waist' && this.loadedAlignment > 0) {
+      const yawAxis = this.rotation(config.parent).transformVector(Vec3.UP);
+      const yaw = link.torque.dot(yawAxis);
+      const limit = maxTorque*(1-.52*this.loadedAlignment);
+      link.torque.addScaled(yawAxis,clamp(yaw,-limit,limit)-yaw);
+    }
     this.torque(config.child,link.torque);
     this.torque(config.parent,link.torque.clone().mulScalar(-1));
   }
@@ -399,9 +407,17 @@ export class SkiSimulation {
 
   private grip(name: typeof SKIS[number]) {
     if (!this.contacts[name].length) return;
-    this.snow[name].apply(this.position(name),this.rotation(name),this.velocity(name),
-      this.angular(name),this.settings.friction,this.settings.grip,
-      (force,lever)=>this.forceAt(name,force,lever));
+    const snow = this.snow[name];
+    const angular = this.angular(name);
+    // Deliberate edging can release the running ski's resistance to pivoting.
+    const edgeRelease = Math.max(0,1-2*Math.abs(this.commands.steer));
+    const runningSupport = this.loadedAlignment*edgeRelease**2*(1-.55*Math.abs(this.commands.pressure));
+    snow.apply(this.position(name),this.rotation(name),this.velocity(name),
+      angular,this.settings.friction,this.settings.grip,
+      (force,lever)=>this.forceAt(name,force,lever),runningSupport);
+    if (runningSupport > 0 && snow.load > 0) {
+      this.torque(name,snow.yawDrag(angular,this.settings.grip,runningSupport));
+    }
   }
 
   private forceAt(name: string, force: Vec3, lever: Vec3) {
@@ -428,11 +444,11 @@ export class SkiSimulation {
     const speed = this.velocity().length();
     const softer = (1-this.switchDemand*.34)/(1+.038*speed);
     const control = this.settings.steering*this.settings.lower*(1+(this.settings.airControl-1)*this.airBlend);
-    const target = -.68*steer*softer*Math.sqrt(this.settings.steering);
+    const target = -.78*steer*softer*Math.sqrt(this.settings.steering);
     this.requestedSkiYaw = target/DEG;
-    const neutralAlignment = this.support*(1-.52*Math.abs(steer)-.29*Math.abs(this.commands.pressure));
+    const neutralAlignment = this.loadedAlignment*(1-.52*Math.abs(steer)-.29*Math.abs(this.commands.pressure));
     const parallel = neutralAlignment * clamp((divergence*78+(rates[1]-rates[0])*5.5*this.settings.steeringDamping)*this.settings.alignment,-38,38);
-    const neutralTracking = .10*neutralAlignment;
+    const neutralTracking = (.10+.20*(1-Math.abs(steer))**3)*neutralAlignment;
     const commandedTracking = .90*Math.abs(steer);
     let reaction = 0;
     for (const [index,name] of SKIS.entries()) {
@@ -533,14 +549,14 @@ export class SkiSimulation {
     forward.normalize();
     const side = new Vec3().cross(Vec3.UP,forward);
     const butter = clamp(this.commands.pressure*this.settings.butter,-1,1);
-    const desired = new Vec3(0,1,0).addScaled(forward,-.085+this.commands.lean*.15+butter*.19)
-      .addScaled(side,-this.commands.steer*.105).normalize();
+    const desired = new Vec3(0,1,0).addScaled(forward,-.085+butter*.19)
+      .addScaled(side,-this.commands.steer*.13).normalize();
     const torque = new Vec3().cross(up,desired).mulScalar(695);
     const rate = this.angular().mulScalar(.36).addScaled(this.angular('torso'),.64);
     torque.addScaled(new Vec3(clamp(rate.x,-5,5),0,clamp(rate.z,-5,5)),-43);
     // Resist spinning out under a loaded carve. This damps rate regardless of heading.
-    torque.y = this.commands.steer === 0 ? 0 : -clamp(rate.y,-4,4)*18*this.settings.steeringDamping*
-      Math.abs(this.commands.steer)*(1-.75*Math.abs(this.commands.twist));
+    torque.y = this.commands.steer === 0 ? 0 : -clamp(rate.y,-4,4)*13*this.settings.steeringDamping*
+      Math.abs(this.commands.steer);
     if (torque.lengthSq()>420**2) torque.normalize().mulScalar(420);
     torque.mulScalar(this.settings.balance*this.support);
     this.torque('pelvis',torque.clone().mulScalar(.34));
@@ -559,6 +575,10 @@ export class SkiSimulation {
       this.jumpDrive.update(this.commands.jump,this.grounded,stanceHeight,this.settings,STEP);
     }
     this.airBlend += (Number(!this.grounded)-this.airBlend)*(1-Math.exp(-STEP*13));
+    // Running-stance support fades as the skis unload.
+    const load = this.snow.leftSki.load+this.snow.rightSki.load;
+    const alignment = this.support*clamp(load/450,0,1);
+    this.loadedAlignment += (alignment-this.loadedAlignment)*(1-Math.exp(-STEP*24));
     this.upperPose.update(this.commands.twist,this.commands.lean,
       this.jumpDrive.compression,this.jumpDrive.extension,this.airBlend,STEP);
     for (const force of this.forces.values()) force.set(0,0,0);

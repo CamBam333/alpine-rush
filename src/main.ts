@@ -291,6 +291,10 @@ async function game() {
         position:arr(sim.position()), velocity:arr(sim.velocity()),
         waist:arr(angles('waist')), leftHip:arr(angles('leftHip')),
         shoulder:arr(angles('leftShoulder')), elbow:arr(angles('leftElbow')),
+        armLifts:['leftShoulder','rightShoulder'].map(name=>{
+          const arm = sim.relative(joint(name).config).transformVector(Vec3.DOWN);
+          return Math.acos(clamp(arm.dot(Vec3.DOWN),-1,1))*180/Math.PI;
+        }),
         shoulderTargets:[...joint('leftShoulder').target,...joint('rightShoulder').target],
         reach:sim.upperPose.reach, wind:sim.upperPose.wind,
         pressure:[...sim.snow.leftSki.pressure,...sim.snow.rightSki.pressure],
