@@ -1,2 +1,50 @@
-# alpine-rush
-A realistic 3D browser skiing game built with PlayCanvas and AI.
+# STOMP
+
+STOMP is an original freestyle skiing physics playtest. The compact playground has four jumps in three sizes, a wide practice slope and four reset points. Choose **Butter runout** for near-flat practice.
+
+## Play
+
+Open the deployed website or a provided browser build, then select **Drop in**. The game runs in a WebGL 2 and WebAssembly browser.
+
+| Action | Keyboard | Standard gamepad |
+| --- | --- | --- |
+| Steer skis | A / D | Left stick horizontal |
+| Tip / tail butter on snow, leg pitch in flight | W / S | Left stick vertical |
+| Lean torso | Up / Down | Right stick vertical |
+| Twist torso | Left / Right | Right stick horizontal |
+| Compress on hold, pop on release | Space | A / Cross |
+| Reset at selected point | Hold R for 0.3 s | Y / Triangle |
+| Toggle slow motion | T | |
+| Tune and inspect physics | F | X / Square |
+| Cycle chase and side camera | C | |
+| Pause / resume | Escape | B / Circle |
+
+Try **D + Left Arrow** to steer right while winding the torso left. Hold **W** to load the ski tips or **S** to load the tails. The unloaded ends can rise when the snow and your balance allow it. W and S also change lower-body pitch in flight. Drag to orbit the camera.
+
+Hold **Space** on snow to crouch. Release to extend through the supported boots. The deeper the physical crouch, the more push the leg muscles supply. Time the release with the terrain and use the arrows to prepare the torso and arms.
+
+Hold **R** for 300 ms to reset at the selected point. The countdown uses real time during slow motion and fires once per hold. A short tap cancels. The on-screen Reset button remains available. Press **F** for the input monitor and tuning panel. Open **Pose, contact and momentum** to compare requested and actual joint angles, measured tip, binding and tail loads, and total linear and angular momentum. Green 3D lines show actual headings and violet lines show motor targets. Settings are saved in this browser and **Reset tuning to defaults** restores the playtest values.
+
+## Physics model
+
+The 120 Hz Bullet world uses 17 dynamic bodies and 16 articulated joints. The original low-poly character, skis, camera, and course layout remain in use. Separate strength and damping sliders tune the hips, knees, and ankles. The neutral stance resists ski crossing, and ski hulls can collide. Steering acts through the ski joints and load-sensitive grip. Each ski groups Bullet contact points into tip, binding and tail regions. Each loaded region uses local slip, edge angle and contact load for traction. W/S shift part of the leg force along the contact-supported skis with a reaction at the pelvis. Torso-local shoulder targets and separate elbow motors coordinate the leading reach and trailing arm. The release blends back continuously, so the actual rigid-body arms shift inertia as the skier winds and unwinds.
+
+The pop controller drives extension forces through boot bindings while the skis carry load. In the air, the existing joint motors carry player input. Air stability defaults to 15% and uses equal and opposite torques to damp excess relative motion. It backs off on commanded axes and turns off at 0%. The landing setting changes leg damping after contact.
+
+The simulation distinguishes forward, switch, and sideways travel using ski orientation and velocity. A backward landing can ride out in switch with slightly softer steering and less balance assistance. Ground support returns gradually after a usable stance develops. The old angular guide and pre-landing correction are gone. Sideways contacts can topple the skier, and sustained head, torso, or pelvis contact leaves the rider down until reset. Rigid skis, simplified contact pressure, and filtered limb self-collisions remain approximations. See [ASSETS.md](ASSETS.md) for the model system.
+
+## Cloud development
+
+```sh
+npm ci
+npm run assets
+npm run dev -- --host 0.0.0.0 --port 3000 --strictPort
+npm test
+npm run build
+```
+
+The committed models are ready to use. Regenerate them when geometry or terrain changes. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/usr/bin/chromium` to use the Cloud image's Chromium. `ALPINE_TEST_URL` optionally targets an existing development or production server. Playwright also runs the Bullet solver directly against its WASM binary.
+
+Run `node scripts/package-playtest.mjs STOMP.html` after building to package a standalone browser playtest.
+
+The project retains the existing GitHub remote and Vite deployment shape. Netlify should build with `npm run build` and publish `dist`. No Netlify project settings are stored in this checkout.
