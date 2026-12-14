@@ -450,7 +450,7 @@ test('upper-body winding reaches asymmetrically and unwinds through the actual a
   expect(left().distance(held)).toBeGreaterThan(.18);
 });
 
-test('the lighter arms move early, reverse quickly, and settle on release', () => {
+test('the arms move early, reverse quickly, and settle on release', () => {
   run(140);
   const shoulder = sim.links.find(link=>link.config.name==='leftShoulder')!;
   const arm = () => sim.relative(shoulder.config).transformVector(Vec3.DOWN);
@@ -472,6 +472,73 @@ test('the lighter arms move early, reverse quickly, and settle on release', () =
     residualSwing = Math.max(residualSwing,arm().distance(before));
   }
   expect(residualSwing).toBeLessThan(.26);
+});
+
+// Compare the simulated hands in torso space, independent of pitch, roll and camera angle.
+function handSeparation() {
+  const span = sim.position('leftHand').sub(sim.position('rightHand'));
+  return sim.rotation('torso').invert().transformVector(span);
+}
+
+test('loaded arms hold a wide balance reach and sweep to opposite sides without losing mass', () => {
+  for (const side of ['left','right']) {
+    const mass = (part: string) => sim.bodies.get(side+part)!.getMass();
+    expect(mass('UpperArm')+mass('Forearm')+mass('Hand')).toBeCloseTo(3.36);
+  }
+  for (const twist of [-1,0,1]) {
+    sim.reset(0);
+    run(145);
+    const input = { ...neutral, twist, lean:twist===0 ? 1 : 0 };
+    const rest = handSeparation().length();
+    run(65,input);
+    const spans = [];
+    for (let tick=0;tick<120;tick++) {
+      sim.step(input);
+      const hands = handSeparation();
+      spans.push(hands.length());
+      expect(Math.abs(hands.y)).toBeLessThan(.15);
+      if (twist) expect(-twist*hands.z).toBeGreaterThan(.2);
+    }
+    expect(Math.min(...spans)).toBeGreaterThan(Math.max(1.35,rest+.6));
+    expect(Math.max(...spans)-Math.min(...spans)).toBeLessThan(.12);
+  }
+});
+
+test('butter pressure and diagonal leans bank the arms in both directions', () => {
+  for (const twist of [-1,1]) {
+    for (const [pressure,lean] of [[1,0],[-1,0],[0,1]]) {
+      sim.reset(0);
+      run(145);
+      run(85,{twist,pressure,lean});
+      expect(sim.grounded).toBe(true);
+      const hands = handSeparation();
+      expect(hands.length()).toBeGreaterThan(1.3);
+      expect(hands.y*twist*(pressure || lean)).toBeGreaterThan(.3);
+    }
+  }
+});
+
+test('strong shoulder and elbow tuning stays bounded through a sustained reach', () => {
+  const initial = { ...sim.settings };
+  const arms = sim.links.filter(link=>/Shoulder|Elbow/.test(link.config.name));
+  try {
+    Object.assign(sim.settings,{ arms:1.65, shoulders:1.65, upperDamping:1.65, shoulderDamping:1.65, elbowDamping:1.65 });
+    run(145);
+    run(65,{twist:1});
+    let peakRate = 0, peakFraction = 0;
+    for (let tick=0;tick<120;tick++) {
+      sim.step({...neutral,twist:1});
+      for (const link of arms) {
+        peakRate = Math.max(peakRate,sim.angular(link.config.child).length());
+        peakFraction = Math.max(peakFraction,link.torque.length()/link.maxTorque);
+      }
+    }
+    expect(peakRate).toBeLessThan(6);
+    expect(peakFraction).toBeLessThan(1);
+    expect(handSeparation().length()).toBeGreaterThan(1.35);
+  } finally {
+    Object.assign(sim.settings,initial);
+  }
 });
 
 test('alternating torso wind-ups keep both skis tracking downhill', () => {

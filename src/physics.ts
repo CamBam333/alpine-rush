@@ -21,7 +21,10 @@ export type RiderState = 'grounded' | 'compressing' | 'popping' | 'airborne cont
 export type Commands = { pressure: number; steer: number; lean: number; twist: number; jump: boolean };
 export const neutral: Commands = { pressure: 0, steer: 0, lean: 0, twist: 0, jump: false };
 type Body = Ammo.btRigidBody;
-type Link = { config: JointConfig; constraint: Ammo.btGeneric6DofConstraint; target: Triple; torque: Vec3 };
+type Link = {
+  config: JointConfig; constraint: Ammo.btGeneric6DofConstraint; target: Triple;
+  drive: Vec3; torque: Vec3; maxTorque: number;
+};
 
 
 export function vector(v: Ammo.btVector3) { return new Vec3(v.x(),v.y(),v.z()); }
@@ -36,6 +39,7 @@ export class SkiSimulation {
   private readonly lookup = new Map<number,string>();
   readonly bodies = new Map<string, Body>();
   readonly links: Link[] = [];
+  private readonly arms: { shoulder: Link; elbow: Link }[];
   readonly contacts: Record<string, SnowContact[]> = {};
   readonly forces = new Map<string, Vec3>();
   readonly skiDrive = [new Vec3(),new Vec3()];
@@ -112,8 +116,11 @@ export class SkiSimulation {
       constraint.setAngularUpperLimit(this.vec(...config.limits.map(x=>x*DEG) as Triple));
       ammo.destroy(a);
       ammo.destroy(b);
-      this.links.push({ config,constraint,target:[...config.rest],torque:new Vec3() });
+      this.links.push({ config,constraint,target:[...config.rest],drive:new Vec3(),torque:new Vec3(),maxTorque:0 });
     }
+    this.arms = this.links.filter(link=>link.config.name.endsWith('Shoulder')).map(shoulder=>({
+      shoulder, elbow:this.links.find(link=>link.config.parent===shoulder.config.child)!,
+    }));
     this.reset();
   }
 
@@ -252,7 +259,9 @@ export class SkiSimulation {
     this.constraintsLive = true;
     for (const link of this.links) {
       link.target = [...link.config.rest];
+      link.drive.set(0,0,0);
       link.torque.set(0,0,0);
+      link.maxTorque = 0;
     }
     Object.assign(this.commands,neutral);
     this.ticks = 0;
@@ -301,7 +310,6 @@ export class SkiSimulation {
     let airInertia: Triple = [1,1,1];
     let airResponse = 1;
     let naturalDamping = this.airBlend;
-    let releaseInertia = 0;
     if (config.name === 'waist') {
       target = [x+lean*32*clamp(tune.torsoLean,.25,1.3),-clamp(this.upperPose.wind*57*tune.torsoTwist,-64,64),z];
       axisGains = [tune.torsoLean,tune.torsoTwist,1];
@@ -330,17 +338,14 @@ export class SkiSimulation {
       target = [x+pose*14+pitchInput*(6+8*this.airBlend),-skiInput*8,skiInput*11];
     }
     if (config.name.endsWith('Shoulder')) {
-      muscle = tune.shoulders*tune.arms;
+      muscle = 1.12*tune.shoulders*tune.arms;
       jointDamping = tune.shoulderDamping*1.18;
-      releaseInertia = 2.5;
       naturalDamping = 1;
-      muscle *= 1.12;
       target = this.upperPose.shoulder(side,tune.armExtension);
     }
     if (config.name.endsWith('Elbow')) {
-      muscle = tune.arms;
+      muscle = tune.arms*(1+.4*this.upperPose.engagement);
       jointDamping = tune.elbowDamping*1.10;
-      releaseInertia = .65;
       naturalDamping = 1;
       target = this.upperPose.elbow(side);
     }
@@ -362,9 +367,7 @@ export class SkiSimulation {
       const kp = stiffness*axisGains[axis]*active*(1+(airResponse-1)*this.airBlend);
       const baseline = 35*Math.sqrt(strength);
       const kd = (baseline+(1.89*Math.sqrt(kp)-baseline)*naturalDamping)*damping+40*landing;
-      // Engage more of the motor's authority to brake the forearm and hand on return.
-      const armLoad = releaseInertia*this.upperPose.armRelaxation*(axis===1 ? .18 : 1);
-      const inertiaScale = 1+(airInertia[axis]-1)*this.airBlend+armLoad;
+      const inertiaScale = 1+(airInertia[axis]-1)*this.airBlend;
       return inertiaScale*(error*kp-rate*(kd+kp*STEP))/
         (Math.max(inverseInertia,.01)*(1+kd*STEP+kp*STEP*STEP));
     };
@@ -373,9 +376,49 @@ export class SkiSimulation {
       pd(direction.y,relativeRate.y,invI.y,1),
       pd(direction.z,relativeRate.z,invI.z,2),
     );
-    const maxTorque = config.strength*strength*active*Math.sqrt(muscle);
-    if (torque.lengthSq() > maxTorque**2) torque.normalize().mulScalar(maxTorque);
-    child.transformVector(torque,link.torque);
+    link.maxTorque = config.strength*strength*active*Math.sqrt(muscle);
+    child.transformVector(torque,link.drive);
+  }
+
+  private supportArms() {
+    const effort = this.upperPose.engagement*this.muscleActivity;
+    if (this.stance === 'fallen' || effort < .001) return;
+    const tune = this.settings;
+    const strength = tune.upper*tune.arms;
+    const stiffness = 230*strength*tune.stiffness; // N/m
+    const damping = 28*Math.sqrt(strength)*tune.upperDamping*tune.damping; // N·s/m
+    const torso = this.rotation('torso');
+    const torsoRate = this.angular('torso');
+    for (const { shoulder,elbow } of this.arms) {
+      const upper = shoulder.config.child, lower = elbow.config.child;
+      const upperAxis = new Vec3(0,-parts[upper].size[1],0);
+      const lowerAxis = new Vec3(0,-parts[lower].size[1],0);
+      const upperTarget = torso.clone().mul(new Quat().setFromEulerAngles(...shoulder.target));
+      const lowerTarget = upperTarget.clone().mul(new Quat().setFromEulerAngles(...elbow.target));
+      const target = upperTarget.transformVector(upperAxis).add(lowerTarget.transformVector(lowerAxis));
+      const arm = this.rotation(upper).transformVector(upperAxis);
+      const forearm = this.rotation(lower).transformVector(lowerAxis);
+      // Measure wrist velocity in the moving torso frame so the muscles don't brake a spin.
+      const velocity = new Vec3().cross(this.angular(upper).sub(torsoRate),arm)
+        .add(new Vec3().cross(this.angular(lower).sub(torsoRate),forearm));
+      const reach = arm.add(forearm);
+      const force = target.sub(reach).mulScalar(stiffness).addScaled(velocity,-damping).mulScalar(effort);
+      // Turn the wrist spring into paired joint torques, subject to the regular muscle limits.
+      shoulder.drive.add(new Vec3().cross(reach,force));
+      elbow.drive.add(new Vec3().cross(forearm,force));
+    }
+  }
+
+  private applyMotor(link: Link) {
+    const { config, maxTorque } = link;
+    if (!maxTorque) return;
+    // A short muscle response time suppresses alternating torque spikes at high arm gains.
+    if (config.name.endsWith('Shoulder') || config.name.endsWith('Elbow')) {
+      link.torque.lerp(link.torque,link.drive,.5);
+    } else {
+      link.torque.copy(link.drive);
+    }
+    if (link.torque.lengthSq() > maxTorque**2) link.torque.normalize().mulScalar(maxTorque);
     if (config.name === 'waist' && this.loadedAlignment > 0) {
       const yawAxis = this.rotation(config.parent).transformVector(Vec3.UP);
       const yaw = link.torque.dot(yawAxis);
@@ -639,10 +682,12 @@ export class SkiSimulation {
     const alignment = this.support*clamp(load/450,0,1);
     this.loadedAlignment += (alignment-this.loadedAlignment)*(1-Math.exp(-STEP*24));
     const armInput = this.stance === 'fallen' ? 0 : command.twist;
-    this.upperPose.update(this.commands.twist,armInput,this.commands.lean,
+    this.upperPose.update(this.commands.twist,armInput,this.commands.lean,this.commands.pressure,
       this.jumpDrive.compression,this.jumpDrive.extension,this.airBlend,STEP);
     for (const force of this.forces.values()) force.set(0,0,0);
     for (const link of this.links) this.motor(link);
+    this.supportArms();
+    for (const link of this.links) this.applyMotor(link);
     this.supportLegs();
     this.driveSkis();
     this.stabilizeAir();
