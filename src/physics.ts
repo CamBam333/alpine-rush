@@ -310,10 +310,12 @@ export class SkiSimulation {
     let airInertia: Triple = [1,1,1];
     let airResponse = 1;
     let naturalDamping = this.airBlend;
+    let swivelInertia = 0;
     if (config.name === 'waist') {
-      target = [x+lean*32*clamp(tune.torsoLean,.25,1.3),-clamp(this.upperPose.wind*57*tune.torsoTwist,-64,64),z];
+      target = [x+lean*32*clamp(tune.torsoLean,.25,1.3),-clamp(this.upperPose.wind*54*tune.torsoTwist,-64,64),z];
       axisGains = [tune.torsoLean,tune.torsoTwist,1];
-      airInertia = [1.45,1.12,1.24];
+      airInertia = [1.65,1.12,1.45];
+      muscle = 1+this.jumpDrive.compression*1.15;
     }
     if (config.name.endsWith('Hip')) {
       muscle = tune.hip;
@@ -340,6 +342,8 @@ export class SkiSimulation {
     if (config.name.endsWith('Shoulder')) {
       muscle = 1.12*tune.shoulders*tune.arms;
       jointDamping = tune.shoulderDamping*1.18;
+      // A bent forearm loads shoulder rotation during a throw and through takeoff.
+      swivelInertia = 2.5*this.upperPose.engagement*Math.max(this.airBlend,this.jumpDrive.compression);
       naturalDamping = 1;
       target = this.upperPose.shoulder(side,tune.armExtension);
     }
@@ -367,7 +371,7 @@ export class SkiSimulation {
       const kp = stiffness*axisGains[axis]*active*(1+(airResponse-1)*this.airBlend);
       const baseline = 35*Math.sqrt(strength);
       const kd = (baseline+(1.89*Math.sqrt(kp)-baseline)*naturalDamping)*damping+40*landing;
-      const inertiaScale = 1+(airInertia[axis]-1)*this.airBlend;
+      const inertiaScale = 1+(airInertia[axis]-1)*this.airBlend+(axis===1 ? swivelInertia : 0);
       return inertiaScale*(error*kp-rate*(kd+kp*STEP))/
         (Math.max(inverseInertia,.01)*(1+kd*STEP+kp*STEP*STEP));
     };
@@ -381,12 +385,12 @@ export class SkiSimulation {
   }
 
   private supportArms() {
-    const effort = this.upperPose.engagement*this.muscleActivity;
+    const effort = Math.max(this.upperPose.engagement,.65*this.airBlend)*this.muscleActivity;
     if (this.stance === 'fallen' || effort < .001) return;
     const tune = this.settings;
     const strength = tune.upper*tune.arms;
-    const stiffness = 230*strength*tune.stiffness; // N/m
-    const damping = 28*Math.sqrt(strength)*tune.upperDamping*tune.damping; // N·s/m
+    const stiffness = 330*strength*tune.stiffness; // N/m
+    const damping = 35*Math.sqrt(strength)*tune.upperDamping*tune.damping; // N·s/m
     const torso = this.rotation('torso');
     const torsoRate = this.angular('torso');
     for (const { shoulder,elbow } of this.arms) {
@@ -412,9 +416,11 @@ export class SkiSimulation {
   private applyMotor(link: Link) {
     const { config, maxTorque } = link;
     if (!maxTorque) return;
-    // A short muscle response time suppresses alternating torque spikes at high arm gains.
+    // A short muscle response time suppresses alternating torque spikes at high gains.
     if (config.name.endsWith('Shoulder') || config.name.endsWith('Elbow')) {
       link.torque.lerp(link.torque,link.drive,.5);
+    } else if (config.channel === 'lower') {
+      link.torque.lerp(link.torque,link.drive,1-.45*this.airBlend);
     } else {
       link.torque.copy(link.drive);
     }
@@ -422,7 +428,7 @@ export class SkiSimulation {
     if (config.name === 'waist' && this.loadedAlignment > 0) {
       const yawAxis = this.rotation(config.parent).transformVector(Vec3.UP);
       const yaw = link.torque.dot(yawAxis);
-      const limit = maxTorque*(1-.52*this.loadedAlignment);
+      const limit = maxTorque*(1-.52*this.loadedAlignment*(1-this.jumpDrive.compression));
       link.torque.addScaled(yawAxis,clamp(yaw,-limit,limit)-yaw);
     }
     this.torque(config.child,link.torque);
@@ -438,6 +444,12 @@ export class SkiSimulation {
     const butter = clamp(this.commands.pressure*this.settings.butter,-1.35,1.35);
     const balance = this.jumpDrive.phase !== 'extending' ? clamp(this.settings.balance,0,1)*this.support : 0;
     if (this.stance === 'fallen') return;
+    // While extending against snow, resist pitching over the tips or tails with a
+    // small change in push direction. Deliberate lean releases this resistance.
+    const pitchCorrection = this.jumpDrive.extension > 0 && this.grounded
+      ? clamp(-this.momentum().angular.dot(across)*.008,-.12,.12)*
+        this.settings.balance*(1-Math.min(1,Math.abs(this.commands.lean)+Math.abs(butter)))
+      : 0;
     for (const [side,sign] of [['left',1],['right',-1]] as const) {
       const boot = side+'Boot';
       const span = this.position().sub(this.position(boot));
@@ -466,9 +478,19 @@ export class SkiSimulation {
       }
       const ski = `${side}Ski` as const;
       if (this.contacts[ski].length) {
-        // Extend against each loaded boot. The resultant takeoff comes from Bullet's snow contact.
+        // Push mainly along the loaded snow normal. Taper before the leg hits full extension.
         const supported = clamp(this.snow[ski].load/122,0,1);
-        force.y += 2180*this.jumpDrive.extension*supported;
+        const normal = this.snow[ski].loadedNormal;
+        const push = 3460*this.jumpDrive.extension*supported*clamp((1.01-length)/.14,0,1);
+        force.addScaled(normal,.8*push);
+        force.addScaled(forward,pitchCorrection*push);
+        force.y += .2*push;
+        // Absorb rapid leg compression after ski contact, including the first frames of a hard landing.
+        if ((this.stance === 'forward' || this.stance === 'switch') &&
+            (this.jumpDrive.phase === 'landing recovery' || this.airBlend>.55)) {
+          const closing = Math.max(0,-speed.y-1);
+          force.y += Math.min(2800,1900*closing*this.settings.landingAssistance)*supported;
+        }
       }
       this.push('pelvis',force);
       // A butter moves part of the load along the actual ski, with a reaction at the pelvis.
@@ -528,7 +550,11 @@ export class SkiSimulation {
     const target = -.78*steer*softer*Math.sqrt(this.settings.steering);
     this.requestedSkiYaw = target/DEG;
     const neutralAlignment = this.loadedAlignment*(1-.52*Math.abs(steer)-.29*Math.abs(this.commands.pressure));
-    const airAlignment = this.airBlend*.27*(1-.60*Math.abs(steer));
+    const airAlignment = this.airBlend*(1-.60*Math.abs(steer));
+    // A deep crouch braces the hips against the skis. Only the loaded edges can
+    // contribute external yaw torque, even if the player reverses in midair.
+    const brace = this.loadedAlignment*this.jumpDrive.compression*(1-Math.abs(steer));
+    const across = pelvis.transformVector(Vec3.RIGHT);
     const parallel = clamp((divergence*78+(rates[1]-rates[0])*5.5*this.settings.steeringDamping)*this.settings.alignment,-38,38)*
       (neutralAlignment+airAlignment);
     const neutralTracking = (.10+.20*(1-Math.abs(steer))**3)*neutralAlignment;
@@ -539,15 +565,36 @@ export class SkiSimulation {
       const damping = (rates[index]-rate.dot(up))*10*this.settings.steeringDamping;
       const stanceDrive = (error*142/(1+.034*speed)-damping)*neutralTracking;
       const steeringDrive = (error*123*softer-damping)*commandedTracking;
-      const drive = clamp((stanceDrive+steeringDrive)*control,-76,76);
+      const legDrive = (error*192-.85*damping)*this.airBlend+(error*325-.55*damping)*brace;
+      const drive = clamp((stanceDrive+steeringDrive+legDrive)*control,-108,108);
       this.skiDrive[index].copy(up).mulScalar(drive+(index===0 ? parallel : -parallel));
       this.torque(name,this.skiDrive[index]);
       reaction -= drive;
+      if (!this.grounded) {
+        const pitch = Math.asin(clamp(guides[index].y,-1,1));
+        const relativeRate = this.angular(name).sub(rate).dot(across);
+        const flex = (pitch+this.commands.pressure*.46)*85-relativeRate*9;
+        const torque = across.clone().mulScalar(clamp(flex,-43,43)*this.airBlend*this.settings.lower);
+        this.torque(name,torque);
+        this.torque('pelvis',torque.mulScalar(-1));
+      }
     }
     this.torque('pelvis',up.clone().mulScalar(reaction));
 
+    if (!this.grounded) {
+      // Keep a stance relative to the rotating hips. The pelvis takes the opposite moment.
+      const span = this.position('leftBoot').sub(this.position('rightBoot'));
+      const relativeSpeed = this.velocity('leftBoot').sub(this.velocity('rightBoot')).sub(new Vec3().cross(rate,span));
+      const goal = across.clone().mulScalar(.36);
+      const force = goal.sub(span).mulScalar(900).addScaled(relativeSpeed,-73)
+        .mulScalar(this.airBlend*this.settings.alignment*this.settings.lower);
+      if (force.lengthSq()>190**2) force.normalize().mulScalar(190);
+      this.push('leftBoot',force);
+      this.torque('pelvis',new Vec3().cross(span,force).mulScalar(-1));
+      this.push('rightBoot',force.mulScalar(-1));
+    }
+
     if (this.support > 0 && this.settings.alignment > 0) {
-      const across = pelvis.transformVector(Vec3.RIGHT);
       across.y = 0;
       across.normalize();
       const delta = this.position('leftSki').sub(this.position('rightSki'));
@@ -631,9 +678,10 @@ export class SkiSimulation {
     this.stance = stance;
     this.switchDemand += ((stance === 'switch' ? this.settings.switchDifficulty : 0)-this.switchDemand)
       *(1-Math.exp(-STEP*9));
-    // A clean running stance earns soft support. A landing starts without it.
+    // Let the knees absorb first contact, then start bracing once both skis carry load.
     const safe = (stance === 'forward' || stance === 'switch') && clear>.40 && !impact;
-    const loaded = safe ? clamp((this.stanceTime-.10)/.24,0,1) : 0;
+    const landing = this.jumpDrive.phase === 'landing recovery' && SKIS.every(name=>this.snow[name].load>60);
+    const loaded = safe ? clamp((this.stanceTime-(landing ? .02 : .10))/(landing ? .18 : .24),0,1) : 0;
     this.support = loaded*(1-this.switchDemand*.52);
   }
 

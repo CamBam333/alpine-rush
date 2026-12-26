@@ -497,10 +497,33 @@ test('loaded arms hold a wide balance reach and sweep to opposite sides without 
       const hands = handSeparation();
       spans.push(hands.length());
       expect(Math.abs(hands.y)).toBeLessThan(.15);
-      if (twist) expect(-twist*hands.z).toBeGreaterThan(.2);
+      if (twist) expect(twist*hands.z).toBeGreaterThan(.5);
     }
     expect(Math.min(...spans)).toBeGreaterThan(Math.max(1.35,rest+.6));
     expect(Math.max(...spans)-Math.min(...spans)).toBeLessThan(.12);
+  }
+});
+
+test('the turning hand sweeps behind the skier within half a second and holds the reach', () => {
+  for (const twist of [-1,1]) {
+    sim.reset(0);
+    run(145);
+    const side = twist>0 ? 'right' : 'left';
+    const { config } = sim.links.find(link=>link.config.name===side+'Shoulder')!;
+    const reach = () => {
+      const pivot = sim.rotation('torso').transformVector(new Vec3(...config.a)).add(sim.position('torso'));
+      return sim.rotation('pelvis').invert().transformVector(sim.position(side+'Hand').sub(pivot));
+    };
+    run(15,{twist});
+    expect(reach().y).toBeLessThan(-.3);
+    run(45,{twist});
+    for (let i=0;i<90;i++) {
+      const hand = reach();
+      expect(hand.z).toBeLessThan(-.55);
+      expect(Math.abs(hand.x)).toBeLessThan(.14);
+      expect(Math.abs(hand.y)).toBeLessThan(.16);
+      sim.step({...neutral,twist});
+    }
   }
 });
 
@@ -598,9 +621,34 @@ test('alternating torso wind-ups keep both skis tracking downhill', () => {
   }
 });
 
-test('the direction and timing of a wound-up release change airborne angular momentum', () => {
-  const takeoff = (twist:number, earlyReversal:number) => {
+test('a straight pop on the slope and over a lip keeps an active stance through touchdown', () => {
+  for (const start of [145,515]) {
     sim.reset(0);
+    run(start);
+    run(70,{jump:true});
+    let flight = 0;
+    for (let i=0;i<240;i++) {
+      sim.step(neutral);
+      if (sim.grounded && flight) break;
+      if (sim.grounded) continue;
+      flight++;
+      expect(sim.muscleActivity).toBe(1);
+      expect(sim.stance).not.toBe('fallen');
+      expect(sim.rotation('torso').transformVector(Vec3.UP).y).toBeGreaterThan(.6);
+      expect(sim.position('leftSki').distance(sim.position('rightSki'))).toBeLessThan(.55);
+      expect(Math.abs(sim.rotation('leftSki').transformVector(Vec3.BACK).y)).toBeLessThan(.55);
+    }
+    expect(flight).toBeGreaterThan(start===145 ? 40 : 100);
+    expect(sim.grounded).toBe(true);
+    run(120);
+    expect(sim.stance).toBe('forward');
+  }
+});
+
+test('a braced reversal carries arm momentum into the air and can land in switch', () => {
+  const takeoff = (twist:number, earlyReversal:number, extension = 1) => {
+    sim.reset(0);
+    sim.settings.armExtension = extension;
     run(145);
     run(70,{twist,jump:true});
     expect(sim.grounded).toBe(true);
@@ -608,18 +656,44 @@ test('the direction and timing of a wound-up release change airborne angular mom
     expect(sim.jumpDrive.extension).toBe(0);
     expect(sim.upperPose.wind*twist).toBeGreaterThan(.94);
     run(earlyReversal,{twist:-twist,jump:true});
-    for (let tick=0;tick<60;tick++) {
-      sim.step({...neutral,twist:-twist});
-      if (sim.jumpDrive.phase==='airborne' && !sim.grounded) return sim.momentum().angular.y;
+    let launch: number | undefined, travel = 0, previous = 0;
+    for (let tick=0;tick<150;tick++) {
+      sim.step({...neutral,twist:tick<26 ? -twist : 0});
+      if (sim.grounded && launch!==undefined) break;
+      if (sim.grounded || sim.jumpDrive.phase!=='airborne') continue;
+      const direction = sim.rotation('leftSki').transformVector(Vec3.BACK);
+      const yaw = Math.atan2(direction.x,direction.z);
+      const momentum = sim.momentum().angular.y;
+      if (launch===undefined) {
+        launch = momentum;
+        previous = yaw;
+      }
+      expect(sim.riderState).toBe('airborne controlled');
+      expect(sim.muscleActivity).toBe(1);
+      expect(Math.abs(momentum-launch)).toBeLessThan(3);
+      travel += Math.atan2(Math.sin(yaw-previous),Math.cos(yaw-previous));
+      previous = yaw;
     }
-    throw new Error('Charged release did not lead to free flight');
+    if (launch===undefined) throw new Error('Charged release did not lead to free flight');
+    expect(sim.grounded).toBe(true);
+    run(120);
+    return { spin:launch*twist, degrees:travel*twist*180/Math.PI, stance:sim.stance };
   };
-  const right = takeoff(1,0);
-  const left = takeoff(-1,0);
-  const early = takeoff(1,20);
-  expect(right).toBeLessThan(-2);
-  expect(left).toBeGreaterThan(2);
-  expect(early-right).toBeGreaterThan(5);
+  const saved = sim.settings.armExtension;
+  try {
+    for (const direction of [-1,1]) {
+      const late = takeoff(direction,0);
+      const tucked = takeoff(direction,20,0);
+      const loaded = takeoff(direction,20);
+      expect(loaded.spin).toBeGreaterThan(late.spin+5);
+      expect(loaded.spin).toBeGreaterThan(tucked.spin+4);
+      expect(loaded.degrees).toBeGreaterThan(130);
+      expect(loaded.degrees).toBeGreaterThan(tucked.degrees+20);
+      expect(loaded.stance).toBe('switch');
+    }
+  } finally {
+    sim.settings.armExtension = saved;
+  }
 });
 
 test('three real contact regions split load and traction never pushes in the direction of slip', () => {

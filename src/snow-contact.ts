@@ -10,7 +10,7 @@ export class SkiContact {
     point:new Vec3(),normal:new Vec3(),weight:0,impulse:0,
   }));
   readonly pressure = [0,0,0];
-  private readonly loadedNormal = new Vec3();
+  readonly loadedNormal = new Vec3();
   load = 0;
 
   sample(contacts: SnowContact[], center: Vec3, rotation: Quat, dt: number) {
@@ -50,7 +50,8 @@ export class SkiContact {
     // This friction couple opposes slip around the surface normal.
     const limit = Math.min(this.load,840)*.55*grip*runningSupport;
     const rate = angular.dot(this.loadedNormal);
-    const damping = 180*runningSupport;
+    // Leave some of the available damping to the leg motors when pushing off an edge.
+    const damping = 150*runningSupport;
     return this.loadedNormal.clone().mulScalar(clamp(-rate*damping,-limit,limit));
   }
 
